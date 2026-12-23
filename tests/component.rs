@@ -1,11 +1,302 @@
-#![allow(clippy::expect_used)]
+//! Whole command lines on the built component, under 100 billion fuel and 512 MiB.
+#![allow(clippy::expect_used, clippy::panic)]
+
+mod live;
+mod pictures;
 
 use dekopon_provider_sdk_testkit::{ConformanceError, conformance};
 use dekopon_raster_provider::RasterProvider;
+use image::{AnimationDecoder, DynamicImage, Rgb, RgbImage, codecs::gif::GifDecoder};
+use live::{Answer, FUEL, MEMORY, component, replay, run};
+use std::io::Cursor;
+
+fn picture(answer: &Answer) -> DynamicImage {
+    let [(content_type, bytes)] = answer.files.as_slice() else {
+        panic!("one attachment: {}", answer.text)
+    };
+    let format = image::guess_format(bytes).expect("a picture");
+    assert_eq!(format.to_mime_type(), content_type);
+    assert!(bytes.len() <= 8 * 1024 * 1024);
+    image::load_from_memory(bytes).expect("a whole picture")
+}
+
+fn size(answer: &Answer) -> (u32, u32) {
+    let picture = picture(answer);
+    (picture.width(), picture.height())
+}
+
+/// Each frame with its delay in milliseconds.
+fn frames(bytes: &[u8]) -> Vec<(RgbImage, u32)> {
+    let decoder = GifDecoder::new(Cursor::new(bytes)).expect("a GIF");
+    let frames = decoder.into_frames().collect_frames().expect("its frames");
+    frames
+        .into_iter()
+        .map(|frame| {
+            let delay = frame.delay().numer_denom_ms().0;
+            (DynamicImage::from(frame.into_buffer()).into_rgb8(), delay)
+        })
+        .collect()
+}
+
+fn blue(picture: &RgbImage) -> u64 {
+    let sum: u64 = picture
+        .pixels()
+        .map(|Rgb([_, _, blue])| u64::from(*blue))
+        .sum();
+    sum / picture.pixels().len() as u64
+}
+
+fn within_limits(answer: &Answer) {
+    eprintln!(
+        "{} [{:.1} billion fuel, {} MiB]",
+        answer.text.trim(),
+        answer.fuel as f64 / 1e9,
+        answer.memory >> 20
+    );
+    assert!(!answer.failed, "{}", answer.text);
+    assert!(answer.fuel > 0 && answer.fuel <= FUEL);
+    assert!(answer.memory <= MEMORY as u64);
+}
 
 #[test]
 fn the_built_component_conforms() -> Result<(), ConformanceError> {
-    let component = std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
-        .expect("DEKOPON_PROVIDER_COMPONENT must point at a freshly built component");
-    conformance::<RasterProvider>(component)
+    conformance::<RasterProvider>(component())
+}
+
+#[test]
+fn a_photo_is_resized_and_a_small_one_is_not_enlarged() {
+    let photo = pictures::jpeg(&pictures::photo(4032, 3024, 1));
+    let answer = run("convert chat-asset:1 --resize 2000x2000", &[&photo]);
+    assert_eq!(size(&answer), (2000, 1500));
+    assert!(
+        answer.text.starts_with("2000x1500, JPEG, "),
+        "{}",
+        answer.text
+    );
+    assert!(
+        answer.text.ends_with(", resized from 4032x3024\n"),
+        "{}",
+        answer.text
+    );
+    let small = pictures::jpeg(&pictures::photo(400, 300, 1));
+    let answer = run("convert chat-asset:1 --resize 2000x2000", &[&small]);
+    assert_eq!(size(&answer), (400, 300));
+}
+
+#[test]
+fn a_sideways_photo_comes_out_upright_without_its_metadata_and_is_made_once() {
+    let mut stored = RgbImage::from_pixel(300, 200, Rgb([20, 20, 200]));
+    // Turn 6 shows the stored left edge at the top.
+    image::imageops::replace(
+        &mut stored,
+        &RgbImage::from_pixel(60, 200, Rgb([220, 20, 20])),
+        0,
+        0,
+    );
+    let photo = pictures::turned_jpeg(&stored, 6);
+    let line = "convert chat-asset:1 --resize 2000x2000";
+    let first = replay(line, &[&photo], Some(Vec::new()));
+    let upright = picture(&first).into_rgb8();
+    assert_eq!(upright.dimensions(), (200, 300));
+    assert!(upright.get_pixel(100, 10).0[0] > 180, "red on top");
+    assert!(upright.get_pixel(100, 290).0[2] > 180, "blue below");
+    let has = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).any(|part| part == what);
+    assert!(has(&photo, b"GPS-LATITUDE"));
+    assert!(!has(&first.files[0].1, b"GPS-LATITUDE") && !has(&first.files[0].1, b"Exif"));
+
+    let earlier = first.derived.expect("a result to reuse");
+    let second = replay(line, &[&photo], Some(vec![earlier.clone()]));
+    assert!(second.files.is_empty(), "made again: {}", second.text);
+    assert!(second.text.starts_with(&first.text), "{}", second.text);
+    assert!(
+        second.text.contains("chat-asset:9 reused"),
+        "{}",
+        second.text
+    );
+    let other = replay(
+        "convert chat-asset:1 --resize 50x50",
+        &[&photo],
+        Some(vec![earlier]),
+    );
+    assert_eq!(size(&other), (33, 50));
+}
+
+#[test]
+fn a_wide_picture_crops_and_a_huge_one_is_refused_with_its_size() {
+    let wide = pictures::photo(14000, 1000, 1);
+    let answer = run(
+        "convert chat-asset:1 --crop 1500x900+8300+100",
+        &[&pictures::png(&wide)],
+    );
+    let part = image::imageops::crop_imm(&wide, 8300, 100, 1500, 900).to_image();
+    assert!(picture(&answer).into_rgb8() == part, "{}", answer.text);
+    assert!(
+        answer.text.contains("cut from 14000x1000"),
+        "{}",
+        answer.text
+    );
+    let huge = pictures::png(&RgbImage::new(10000, 6000));
+    let answer = run("convert chat-asset:1 --crop 100x100+0+0", &[&huge]);
+    assert!(answer.failed);
+    assert_eq!(
+        answer.text.trim(),
+        "chat-asset:1 is 10000x6000, 60 million pixels, and raster reads up to 50 million. Ask for a smaller copy of it."
+    );
+}
+
+#[test]
+fn a_see_through_picture_becomes_a_jpeg_only_with_a_background() {
+    let picture_file = pictures::see_through_png(&pictures::half_red(200, 100));
+    let refused = run("convert chat-asset:1 --format jpeg", &[&picture_file]);
+    assert!(refused.failed && refused.files.is_empty());
+    assert_eq!(
+        refused.text.trim(),
+        "chat-asset:1 has see-through parts and a JPEG has none. Say what goes behind it: --background white, or keep --format png"
+    );
+    let answer = run(
+        "convert chat-asset:1 --format jpeg --background white",
+        &[&picture_file],
+    );
+    assert_eq!(answer.files[0].0, "image/jpeg");
+    let flat = picture(&answer).into_rgb8();
+    assert!(flat.get_pixel(190, 50).0.iter().all(|level| *level > 250));
+    assert!(flat.get_pixel(10, 50).0[0] > 180);
+}
+
+#[test]
+fn three_pictures_make_a_looping_gif_and_a_fourth_joins_it() {
+    let shots = [1, 2, 3].map(|seed| pictures::png(&pictures::photo(3200, 2000, seed)));
+    let shots = shots.each_ref().map(Vec::as_slice);
+    let line = "gif chat-asset:1 chat-asset:2 chat-asset:3 --delay 900 --max-bytes 5MB";
+    let answer = run(line, &shots);
+    within_limits(&answer);
+    let [(content_type, made)] = answer.files.as_slice() else {
+        panic!("one attachment: {}", answer.text)
+    };
+    assert_eq!(content_type, "image/gif");
+    assert!(made.len() < 5_000_000);
+    assert!(
+        answer.text.contains(", 3 frames, 2.7 s, "),
+        "{}",
+        answer.text
+    );
+    let lighter = run(&line.replace("5MB", "2MB"), &shots);
+    assert!(lighter.files[0].1.len() <= 2_000_000);
+    let says = ", shrunk from 3200x2000 to fit 2.0 MB\n";
+    assert!(lighter.text.ends_with(says), "{}", lighter.text);
+    let looped = made
+        .windows(16)
+        .any(|part| part == b"NETSCAPE2.0\x03\x01\0\0\0");
+    assert!(looped, "it loops without end");
+    let three = frames(made);
+    let blues: Vec<u64> = three.iter().map(|(frame, _)| blue(frame)).collect();
+    assert!(
+        blues.is_sorted_by(|a, b| a + 20 < *b),
+        "in order: {blues:?}"
+    );
+
+    let fourth = pictures::jpeg(&RgbImage::from_pixel(300, 300, Rgb([10, 200, 10])));
+    let answer = run(
+        "gif chat-asset:1 chat-asset:2 --delay 400",
+        &[made, &fourth],
+    );
+    within_limits(&answer);
+    let four = frames(&answer.files[0].1);
+    let delays: Vec<u32> = four.iter().map(|(_, delay)| *delay).collect();
+    assert_eq!(delays, [900, 900, 900, 400]);
+    let (last, _) = &four[3];
+    let (width, height) = last.dimensions();
+    assert!(
+        last.get_pixel(3, 3).0.iter().all(|level| *level > 245),
+        "white around"
+    );
+    assert!(
+        last.get_pixel(width / 2, height / 2).0[1] > 180,
+        "green within"
+    );
+}
+
+#[test]
+fn a_48_megapixel_photo_finishes_within_the_live_limits() {
+    let photo = pictures::jpeg(&pictures::photo(8000, 6000, 1));
+    std::thread::scope(|scope| {
+        for (line, expected) in [
+            (
+                "convert chat-asset:1 --resize 2000x2000",
+                Some((2000, 1500)),
+            ),
+            ("convert chat-asset:1 --resize 6000x6000", None),
+            ("convert chat-asset:1 --format jpeg --max-bytes 1MB", None),
+            // At full size this PNG alone would cost more than the whole call may.
+            ("convert chat-asset:1 --format png", None),
+        ] {
+            let photo = &photo;
+            scope.spawn(move || {
+                let answer = run(line, &[photo]);
+                within_limits(&answer);
+                let made = size(&answer);
+                assert!(expected.is_none_or(|expected| made == expected), "{made:?}");
+                let shape = f64::from(made.0) / f64::from(made.1);
+                assert!((shape - 4.0 / 3.0).abs() < 0.01, "{made:?}");
+                if line.contains("1MB") {
+                    assert!(answer.files[0].1.len() <= 1_000_000);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn five_phone_photos_make_a_gif_within_the_live_limits() {
+    let photo = pictures::jpeg(&pictures::photo(4032, 3024, 1));
+    let answer = run(
+        "gif chat-asset:1 chat-asset:2 chat-asset:3 chat-asset:4 chat-asset:5",
+        &[photo.as_slice(); 5],
+    );
+    within_limits(&answer);
+    assert_eq!(frames(&answer.files[0].1).len(), 5);
+    assert!(answer.files[0].1.len() <= 8 * 1024 * 1024);
+}
+
+#[test]
+fn a_long_gif_finishes_or_is_refused_with_what_to_type() {
+    let film = |frames: u32| {
+        let shades = (0..frames).map(|shade| ([(shade % 200) as u8, 9, 90], 5));
+        pictures::gif((1280, 720), &shades.collect::<Vec<_>>())
+    };
+    let (long, joined) = (film(1200), film(100));
+    let still = run("convert chat-asset:1", &[&long]);
+    within_limits(&still);
+    assert!(
+        still
+            .text
+            .contains("a still of 9 of the first 1085 of its 1200 frames, 3 across"),
+        "{}",
+        still.text
+    );
+    let refused = run("gif chat-asset:1", &[&long]);
+    assert_eq!(
+        refused.text.trim(),
+        "chat-asset:1 has 1200 frames, 1106 million pixels; raster gif reads up to 100 million. raster convert chat-asset:1 shows 9 of its frames"
+    );
+    let answer = run("gif chat-asset:1 --resize 640x640", &[&joined]);
+    within_limits(&answer);
+    assert_eq!(frames(&answer.files[0].1).len(), 100);
+}
+
+#[test]
+fn identify_says_what_a_picture_is_and_attaches_nothing() {
+    let photo = pictures::turned_jpeg(&pictures::photo(300, 200, 1), 6);
+    let answer = run("identify chat-asset:1", &[&photo]);
+    assert!(
+        answer.text.starts_with("JPEG, 200x300, "),
+        "{}",
+        answer.text
+    );
+    assert!(
+        answer.text.ends_with(" kB, 1 frame, not see-through\n"),
+        "{}",
+        answer.text
+    );
+    assert!(answer.files.is_empty());
 }

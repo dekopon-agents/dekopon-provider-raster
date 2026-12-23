@@ -1,0 +1,348 @@
+//! Reads a picture upright, and a GIF frame by frame.
+use crate::{
+    MAX_PIXELS, RasterError,
+    options::{Crop, Size},
+};
+use gif::{ColorOutput, DecodeOptions, DisposalMethod, MemoryLimit};
+use image::{
+    DynamicImage, ImageDecoder, ImageFormat, Rgba, RgbaImage,
+    codecs::{jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder},
+    metadata::Orientation,
+};
+use std::{
+    fmt,
+    io::{BufRead, Cursor, Seek},
+    num::NonZeroU64,
+};
+
+/// How a picture is stored. A GIF of one frame is a still like the others.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Motion {
+    Still,
+    Gif {
+        frames: u64,
+        centis: u64,
+    },
+    /// An animated PNG or WebP, whose first picture is the one read.
+    FirstOnly,
+}
+
+/// What a file says about itself, before its pixels are read.
+#[derive(Debug)]
+pub(crate) struct Header {
+    pub(crate) format: ImageFormat,
+    /// As people see it, with the photo's turn applied.
+    pub(crate) size: Size,
+    pub(crate) motion: Motion,
+}
+
+impl Header {
+    pub(crate) fn frames(&self) -> u64 {
+        match self.motion {
+            Motion::Gif { frames, .. } => frames,
+            Motion::Still | Motion::FirstOnly => 1,
+        }
+    }
+
+    pub(crate) fn pixels(&self) -> u64 {
+        self.size.pixels().saturating_mul(self.frames())
+    }
+
+    pub(crate) fn read(source: &str, bytes: &[u8]) -> Result<Self, RasterError> {
+        let format = format(source, bytes)?;
+        let (size, motion) = if format == ImageFormat::Gif {
+            let mut options = DecodeOptions::new();
+            options.skip_frame_decoding(true);
+            let mut decoder = options.read_info(bytes).map_err(damaged(source))?;
+            let size = Size::new(decoder.width().into(), decoder.height().into());
+            fits(source, size, 1)?;
+            let (mut frames, mut centis) = (0, 0);
+            while let Some(frame) = decoder.next_frame_info().map_err(damaged(source))? {
+                frames += 1;
+                centis += u64::from(shown_for(frame.delay));
+            }
+            match frames {
+                0 => return Err(damaged(source)("it has no frames")),
+                1 => (size, Motion::Still),
+                _ => (size, Motion::Gif { frames, centis }),
+            }
+        } else {
+            let (mut decoder, motion) = decoder(source, format, Cursor::new(bytes))?;
+            let turn = decoder.orientation().map_err(damaged(source))?;
+            let (width, height) = decoder.dimensions();
+            let sideways = matches!(
+                turn,
+                Orientation::Rotate90
+                    | Orientation::Rotate270
+                    | Orientation::Rotate90FlipH
+                    | Orientation::Rotate270FlipH
+            );
+            let size = if sideways {
+                Size::new(height, width)
+            } else {
+                Size::new(width, height)
+            };
+            fits(source, size, decoder.color_type().bytes_per_pixel())?;
+            (size, motion)
+        };
+        Ok(Self {
+            format,
+            size,
+            motion,
+        })
+    }
+}
+
+/// Browsers show a frame with next to no delay for a tenth of a second.
+fn shown_for(centis: u16) -> u16 {
+    if centis < 2 { 10 } else { centis }
+}
+
+fn damaged<E: fmt::Display>(source: &str) -> impl Fn(E) -> RasterError {
+    move |cause| RasterError::Damaged {
+        source: source.to_owned(),
+        cause: cause.to_string(),
+    }
+}
+
+fn format(source: &str, bytes: &[u8]) -> Result<ImageFormat, RasterError> {
+    let source = source.to_owned();
+    match image::guess_format(bytes) {
+        Ok(
+            format @ (ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP | ImageFormat::Gif),
+        ) => Ok(format),
+        // The guess names other formats raster has no reader for; the refusal is the same.
+        Ok(_) | Err(_) if heic(bytes) => Err(RasterError::Heic { source }),
+        Ok(_) | Err(_) => Err(RasterError::NotAPicture { source }),
+    }
+}
+
+/// The brands of an ISO media file: the main one, a version, then the compatible ones. An AVIF
+/// may call itself `mif1` too, and the HEIC command can't read it.
+fn heic(bytes: &[u8]) -> bool {
+    let Some((length, rest)) = bytes.split_first_chunk::<4>() else {
+        return false;
+    };
+    let Some(brands) = rest.strip_prefix(b"ftyp") else {
+        return false;
+    };
+    let length = usize::try_from(u32::from_be_bytes(*length)).unwrap_or(usize::MAX);
+    let brands = &brands[..length.saturating_sub(8).min(brands.len())];
+    let brands = brands.as_chunks::<4>().0;
+    let hevc = |brand: &[u8; 4]| brand.starts_with(b"he") || matches!(brand, b"mif1" | b"msf1");
+    brands.iter().any(hevc) && !brands.iter().any(|brand| brand.starts_with(b"avi"))
+}
+
+fn fits(source: &str, size: Size, bytes_per_pixel: u8) -> Result<(), RasterError> {
+    if size.pixels() == 0 {
+        return Err(damaged(source)("it has no pixels"));
+    }
+    // 16 bits a colour take twice the memory, so fewer of those pixels fit.
+    let most = MAX_PIXELS * 4 / u64::from(bytes_per_pixel.max(4));
+    if size.pixels() > most {
+        return Err(RasterError::TooManyPixels {
+            source: source.to_owned(),
+            size,
+            most,
+        });
+    }
+    Ok(())
+}
+
+fn decoder<'a>(
+    source: &str,
+    format: ImageFormat,
+    bytes: impl BufRead + Seek + 'a,
+) -> Result<(Box<dyn ImageDecoder + 'a>, Motion), RasterError> {
+    let motion = |moves| {
+        if moves {
+            Motion::FirstOnly
+        } else {
+            Motion::Still
+        }
+    };
+    Ok(match format {
+        ImageFormat::Png => {
+            let decoder = PngDecoder::new(bytes).map_err(damaged(source))?;
+            let moves = decoder.is_apng().map_err(damaged(source))?;
+            (Box::new(decoder), motion(moves))
+        }
+        ImageFormat::WebP => {
+            let decoder = WebPDecoder::new(bytes).map_err(damaged(source))?;
+            let moves = decoder.has_animation();
+            (Box::new(decoder), motion(moves))
+        }
+        _ => {
+            let decoder = JpegDecoder::new(bytes).map_err(damaged(source))?;
+            (Box::new(decoder), Motion::Still)
+        }
+    })
+}
+
+/// The whole picture, upright, in 8-bit RGB, or RGBA where some of it is see-through. A GIF gives
+/// its first frame.
+pub(crate) fn picture(
+    source: &str,
+    header: &Header,
+    bytes: Vec<u8>,
+) -> Result<DynamicImage, RasterError> {
+    let mut picture = if header.format == ImageFormat::Gif {
+        let mut film = Film::open(source, bytes)?;
+        film.advance()?
+            .ok_or_else(|| damaged(source)("it has no frames"))?;
+        DynamicImage::ImageRgba8(film.canvas)
+    } else {
+        let (mut decoder, _) = decoder(source, header.format, Cursor::new(bytes))?;
+        let turn = decoder.orientation().map_err(damaged(source))?;
+        let mut picture = DynamicImage::from_decoder(decoder).map_err(damaged(source))?;
+        picture.apply_orientation(turn);
+        picture
+    };
+    if !matches!(
+        picture,
+        DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_)
+    ) {
+        picture = if picture.color().has_alpha() {
+            picture.into_rgba8().into()
+        } else {
+            picture.into_rgb8().into()
+        };
+    }
+    Ok(without_idle_alpha(picture))
+}
+
+pub(crate) fn see_through(picture: &DynamicImage) -> bool {
+    picture.color().has_alpha()
+}
+
+/// Many opaque pictures are stored with an alpha channel that says nothing.
+fn without_idle_alpha(picture: DynamicImage) -> DynamicImage {
+    match picture {
+        DynamicImage::ImageRgba8(pixels) if pixels.pixels().all(|pixel| pixel.0[3] == 255) => {
+            DynamicImage::ImageRgba8(pixels).into_rgb8().into()
+        }
+        other => other,
+    }
+}
+
+/// The part of `picture` that `crop` covers, cut at the picture's edge as ImageMagick does.
+pub(crate) fn cut(
+    source: &str,
+    picture: DynamicImage,
+    crop: Option<Crop>,
+) -> Result<DynamicImage, RasterError> {
+    let Some(crop) = crop else {
+        return Ok(picture);
+    };
+    let size = Size::new(picture.width(), picture.height());
+    if Size::new(crop.width, crop.height).pixels() == 0
+        || crop.x >= size.width
+        || crop.y >= size.height
+    {
+        return Err(RasterError::CropOutside {
+            source: source.to_owned(),
+            crop,
+            size,
+        });
+    }
+    let part = picture.crop_imm(crop.x, crop.y, crop.width, crop.height);
+    Ok(without_idle_alpha(part))
+}
+
+/// Plays a GIF: each `advance` draws the next frame on the canvas, over what stays of the last.
+/// Only the canvas is in memory, however long the GIF is.
+pub(crate) struct Film {
+    source: String,
+    decoder: gif::Decoder<Cursor<Vec<u8>>>,
+    pub(crate) canvas: RgbaImage,
+    after: Afterwards,
+}
+
+/// What happens to a frame before the next is drawn.
+enum Afterwards {
+    Stay,
+    Clear { left: u32, top: u32, size: Size },
+    Undo(RgbaImage),
+}
+
+const CLEAR: Rgba<u8> = Rgba([0; 4]);
+
+impl Film {
+    pub(crate) fn open(source: &str, bytes: Vec<u8>) -> Result<Self, RasterError> {
+        let mut options = DecodeOptions::new();
+        // Palette indices, a byte a pixel; the default limit is under what raster reads.
+        options.set_color_output(ColorOutput::Indexed);
+        options.set_memory_limit(MemoryLimit::Bytes(
+            NonZeroU64::MIN.saturating_add(MAX_PIXELS),
+        ));
+        let decoder = options
+            .read_info(Cursor::new(bytes))
+            .map_err(damaged(source))?;
+        let canvas = RgbaImage::new(decoder.width().into(), decoder.height().into());
+        Ok(Self {
+            source: source.to_owned(),
+            decoder,
+            canvas,
+            after: Afterwards::Stay,
+        })
+    }
+
+    /// Draws the next frame and says how long it shows, or `None` after the last.
+    pub(crate) fn advance(&mut self) -> Result<Option<u16>, RasterError> {
+        match std::mem::replace(&mut self.after, Afterwards::Stay) {
+            Afterwards::Stay => {}
+            Afterwards::Clear { left, top, size } => {
+                for y in top..top.saturating_add(size.height).min(self.canvas.height()) {
+                    for x in left..left.saturating_add(size.width).min(self.canvas.width()) {
+                        self.canvas.put_pixel(x, y, CLEAR);
+                    }
+                }
+            }
+            Afterwards::Undo(before) => self.canvas = before,
+        }
+        let shared = self.decoder.global_palette().map(palette);
+        let Some(frame) = self
+            .decoder
+            .read_next_frame()
+            .map_err(damaged(&self.source))?
+        else {
+            return Ok(None);
+        };
+        let (left, top) = (u32::from(frame.left), u32::from(frame.top));
+        let size = Size::new(frame.width.into(), frame.height.into());
+        self.after = match frame.dispose {
+            DisposalMethod::Any | DisposalMethod::Keep => Afterwards::Stay,
+            DisposalMethod::Background => Afterwards::Clear { left, top, size },
+            DisposalMethod::Previous => Afterwards::Undo(self.canvas.clone()),
+        };
+        let mut colours = frame
+            .palette
+            .as_deref()
+            .map(palette)
+            .or(shared)
+            .unwrap_or_else(|| palette(&[]));
+        if let Some(clear) = frame.transparent {
+            colours[usize::from(clear)] = CLEAR;
+        }
+        let rows = frame.buffer.chunks_exact(size.width.max(1) as usize);
+        let shown = self.canvas.rows_mut().skip(top as usize);
+        for (row, line) in rows.zip(shown) {
+            for (index, pixel) in row.iter().zip(line.skip(left as usize)) {
+                let colour = colours[usize::from(*index)];
+                if colour != CLEAR {
+                    *pixel = colour;
+                }
+            }
+        }
+        Ok(Some(shown_for(frame.delay)))
+    }
+}
+
+/// An index past the palette's end draws nothing.
+fn palette(colours: &[u8]) -> [Rgba<u8>; 256] {
+    let mut table = [CLEAR; 256];
+    for (entry, [red, green, blue]) in table.iter_mut().zip(colours.as_chunks::<3>().0) {
+        *entry = Rgba([*red, *green, *blue, 255]);
+    }
+    table
+}
