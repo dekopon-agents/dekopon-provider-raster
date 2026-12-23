@@ -20,8 +20,8 @@ The answer is one line that says what was made, and what was given up to make it
 
 - Reads JPEG, PNG, WebP and GIF, up to 100 MiB and 48 Mi pixels (32 Mi with 16 bits a colour, or 24 Mi if some of it can be see-through). Writes JPEG, PNG and GIF, up to 8 MiB. Of an animated PNG or WebP it reads the first picture, and says so.
 - `convert` crops first, then resizes to fit within the box. It keeps the shape and never enlarges. A photo comes out upright, and its other metadata, such as where it was taken, is dropped.
-- `gif` puts one to five files on one canvas, in order, white where a picture doesn't fill it, at most 2000 pixels on the longer side. A GIF adds its own frames at its own speed, so a second command can add more pictures to the first GIF. Its files may have 100 million pixels together, counting every frame.
-- `convert` of a GIF gives a still: up to nine of its frames in a grid, left to right.
+- `gif` puts one to five files on one canvas, in order, white where a picture doesn't fill it, at most 2000 pixels on the longer side. A GIF adds its own frames at its own speed, so a second command can add more pictures to the first GIF. Its files may have 1000 frames and 100 million pixels together, counting every frame. Hundreds of frames can come out smaller than asked, so that the call doesn't run out of fuel, and the answer says so.
+- `convert` of a GIF gives a still: up to nine of its frames in a grid, left to right. It is a JPEG, or a PNG where the frames are see-through.
 - A result over 8 MiB, or over `--max-bytes`, gives up JPEG quality down to 70, and then size, until it fits.
 - Every refusal says what to type next, where something can be typed.
 

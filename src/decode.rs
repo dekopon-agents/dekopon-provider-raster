@@ -1,6 +1,6 @@
 //! Reads a picture upright, and a GIF frame by frame.
 use crate::{
-    MAX_PIXELS, RasterError,
+    MAX_GIF_FRAMES, MAX_GIF_PIXELS, MAX_PIXELS, RasterError,
     options::{Crop, Size},
 };
 use gif::{ColorOutput, DecodeOptions, DisposalMethod, MemoryLimit};
@@ -27,6 +27,9 @@ pub(crate) enum Motion {
     FirstOnly,
 }
 
+/// Playing a GIF costs fuel for every pixel of every frame, so a longer one shows its beginning.
+const MOST_PLAYED: u64 = 1_000_000_000;
+
 /// What a file says about itself, before its pixels are read.
 #[derive(Debug)]
 pub(crate) struct Header {
@@ -46,6 +49,17 @@ impl Header {
 
     pub(crate) fn pixels(&self) -> u64 {
         self.size.pixels().saturating_mul(self.frames())
+    }
+
+    /// Whether `raster gif` takes it, with nothing else beside it.
+    pub(crate) fn joins(&self) -> bool {
+        self.frames() <= MAX_GIF_FRAMES && self.pixels() <= MAX_GIF_PIXELS
+    }
+
+    /// The frames worth playing to look at it: all of them, unless the GIF is very long.
+    pub(crate) fn played(&self) -> u64 {
+        let most = MOST_PLAYED / self.size.pixels().max(1);
+        self.frames().min(most).max(1)
     }
 
     pub(crate) fn read(source: &str, bytes: &[u8]) -> Result<Self, RasterError> {
@@ -94,7 +108,7 @@ impl Header {
 }
 
 /// Browsers show a frame with next to no delay for a tenth of a second.
-fn shown_for(centis: u16) -> u16 {
+pub(crate) fn shown_for(centis: u16) -> u16 {
     if centis < 2 { 10 } else { centis }
 }
 
@@ -190,7 +204,7 @@ pub(crate) fn picture(
         let mut film = Film::open(source, bytes)?;
         film.advance()?
             .ok_or_else(|| damaged(source)("it has no frames"))?;
-        DynamicImage::ImageRgba8(film.canvas)
+        film.canvas.into()
     } else {
         let (mut decoder, _) = decoder(source, header.format, Cursor::new(bytes))?;
         let turn = decoder.orientation().map_err(damaged(source))?;
@@ -215,10 +229,33 @@ pub(crate) fn see_through(picture: &DynamicImage) -> bool {
     picture.color().has_alpha()
 }
 
+/// Whether any frame of a GIF lets something through, of those worth playing: one that starts
+/// opaque can still clear a part later.
+pub(crate) fn see_through_film(
+    source: &str,
+    header: &Header,
+    bytes: Vec<u8>,
+) -> Result<bool, RasterError> {
+    let mut film = Film::open(source, bytes)?;
+    for _ in 0..header.played() {
+        if film.advance()?.is_none() {
+            break;
+        }
+        if !opaque(&film.canvas) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn opaque(pixels: &RgbaImage) -> bool {
+    pixels.pixels().all(|pixel| pixel.0[3] == 255)
+}
+
 /// Many opaque pictures are stored with an alpha channel that says nothing.
-fn without_idle_alpha(picture: DynamicImage) -> DynamicImage {
+pub(crate) fn without_idle_alpha(picture: DynamicImage) -> DynamicImage {
     match picture {
-        DynamicImage::ImageRgba8(pixels) if pixels.pixels().all(|pixel| pixel.0[3] == 255) => {
+        DynamicImage::ImageRgba8(pixels) if opaque(&pixels) => {
             DynamicImage::ImageRgba8(pixels).into_rgb8().into()
         }
         other => other,
@@ -265,7 +302,7 @@ enum Afterwards {
     Undo(RgbaImage),
 }
 
-const CLEAR: Rgba<u8> = Rgba([0; 4]);
+pub(crate) const CLEAR: Rgba<u8> = Rgba([0; 4]);
 
 impl Film {
     pub(crate) fn open(source: &str, bytes: Vec<u8>) -> Result<Self, RasterError> {
@@ -287,7 +324,7 @@ impl Film {
         })
     }
 
-    /// Draws the next frame and says how long it shows, or `None` after the last.
+    /// Draws the next frame and gives the delay stored with it, or `None` after the last.
     pub(crate) fn advance(&mut self) -> Result<Option<u16>, RasterError> {
         match std::mem::replace(&mut self.after, Afterwards::Stay) {
             Afterwards::Stay => {}
@@ -334,7 +371,7 @@ impl Film {
                 }
             }
         }
-        Ok(Some(shown_for(frame.delay)))
+        Ok(Some(frame.delay))
     }
 }
 

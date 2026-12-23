@@ -1,6 +1,6 @@
 //! Every way a command fails. Each says what to type next, where something can be typed.
 use crate::{
-    MAX_GIF_PIXELS, MAX_INPUT_BYTES, STILL_FRAMES,
+    MAX_GIF_FRAMES, MAX_GIF_PIXELS, MAX_INPUT_BYTES, STILL_FRAMES,
     options::{Crop, Size, millions, round_weight, weight},
 };
 use dekopon_provider_sdk::{
@@ -47,10 +47,16 @@ pub enum RasterError {
         frames: u64,
         pixels: u64,
     },
-    /// The files are too much together; `largest` is the one to shrink first.
+    /// The files have too many frames together; `longest` has the most.
+    TooManyFramesTogether {
+        longest: String,
+        frames: u64,
+    },
+    /// The files are too much together. Shrinking `largest` to `bounds` makes room.
     TooManyPixelsTogether {
         largest: String,
         moving: bool,
+        bounds: Size,
         pixels: u64,
     },
     FileCount,
@@ -112,27 +118,26 @@ impl fmt::Display for RasterError {
                 pixels,
             } => write!(
                 f,
-                "{source} has {frames} frames, {} pixels; raster gif reads up to {}. raster convert {source} shows {STILL_FRAMES} of its frames",
+                "{source} has {frames} frames, {} pixels; raster gif reads up to {MAX_GIF_FRAMES} frames and {} pixels. raster convert {source} shows {STILL_FRAMES} of its frames",
                 millions(*pixels),
                 millions(MAX_GIF_PIXELS)
+            ),
+            Self::TooManyFramesTogether { longest, frames } => write!(
+                f,
+                "together these have {frames} frames, and raster gif reads up to {MAX_GIF_FRAMES}. Join a still of {STILL_FRAMES} frames in place of {longest}: raster convert {longest}"
             ),
             Self::TooManyPixelsTogether {
                 largest,
                 moving,
+                bounds,
                 pixels,
-            } => {
-                write!(
-                    f,
-                    "together these are {} pixels, and raster gif reads up to {}. Shrink each first: ",
-                    millions(*pixels),
-                    millions(MAX_GIF_PIXELS)
-                )?;
-                if *moving {
-                    write!(f, "raster gif {largest} --resize 800x800")
-                } else {
-                    write!(f, "raster convert {largest} --resize 2000x2000")
-                }
-            }
+            } => write!(
+                f,
+                "together these are {} pixels, and raster gif reads up to {}. Shrink each first: raster {} {largest} --resize {bounds}",
+                millions(*pixels),
+                millions(MAX_GIF_PIXELS),
+                if *moving { "gif" } else { "convert" }
+            ),
             Self::FileCount => f.write_str("raster gif takes one to five files at a time"),
             Self::CannotFit { limit, size, bytes } => write!(
                 f,
@@ -159,6 +164,7 @@ impl Failure for RasterError {
             Self::Damaged { .. } => "damaged-picture",
             Self::TooManyPixels { .. }
             | Self::GifTooLong { .. }
+            | Self::TooManyFramesTogether { .. }
             | Self::TooManyPixelsTogether { .. } => "pixel-limit",
             Self::CropOutside { .. } => "crop-outside",
             Self::SeeThrough { .. } => "see-through",

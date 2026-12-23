@@ -38,6 +38,10 @@ fn frames(bytes: &[u8]) -> Vec<(RgbImage, u32)> {
         .collect()
 }
 
+fn frames_of(answer: &Answer) -> Vec<(RgbImage, u32)> {
+    frames(&answer.files[0].1)
+}
+
 fn blue(picture: &RgbImage) -> u64 {
     let sum: u64 = picture
         .pixels()
@@ -277,11 +281,54 @@ fn a_long_gif_finishes_or_is_refused_with_what_to_type() {
     let refused = run("gif chat-asset:1", &[&long]);
     assert_eq!(
         refused.text.trim(),
-        "chat-asset:1 has 1200 frames, 1106 million pixels; raster gif reads up to 100 million. raster convert chat-asset:1 shows 9 of its frames"
+        "chat-asset:1 has 1200 frames, 1106 million pixels; raster gif reads up to 1000 frames and 100 million pixels. raster convert chat-asset:1 shows 9 of its frames"
     );
     let answer = run("gif chat-asset:1 --resize 640x640", &[&joined]);
     within_limits(&answer);
     assert_eq!(frames(&answer.files[0].1).len(), 100);
+}
+
+#[test]
+fn a_photo_joins_a_long_gif_within_the_live_limits() {
+    let photo = pictures::jpeg(&pictures::photo(4032, 3024, 1));
+    std::thread::scope(|scope| {
+        for (size, frames, line) in [
+            (
+                (480, 270),
+                120,
+                "gif chat-asset:1 chat-asset:2 --max-bytes 5MB",
+            ),
+            ((320, 240), 240, "gif chat-asset:1 chat-asset:2"),
+            // As much as one GIF may hold: 1000 frames and 100 million pixels.
+            ((480, 208), 999, "gif chat-asset:1 chat-asset:3"),
+        ] {
+            let photo = &photo;
+            scope.spawn(move || {
+                let shades = (0..frames).map(|shade| ([(shade % 200) as u8, 9, 90], 5));
+                let film = pictures::gif(size, &shades.collect::<Vec<_>>());
+                let small = pictures::png(&RgbImage::new(480, 208));
+                let answer = run(line, &[&film, photo, &small]);
+                within_limits(&answer);
+                let made = frames_of(&answer);
+                assert_eq!(made.len(), frames + 1);
+                assert_eq!((made[0].1, made[frames].1), (50, 700));
+                let says = format!(": {} frames are too much work any larger\n", frames + 1);
+                assert!(answer.text.ends_with(&says), "{}", answer.text);
+            });
+        }
+    });
+}
+
+#[test]
+fn a_large_smooth_picture_becomes_a_png_within_the_live_limits() {
+    // Its PNG weighs just over the limit, which is dearer than one that weighs far more.
+    let large = image::imageops::fast_blur(&pictures::photo(7000, 5100, 1), 3.0);
+    let answer = run(
+        "convert chat-asset:1 --format png",
+        &[&pictures::jpeg(&large)],
+    );
+    within_limits(&answer);
+    assert!(answer.text.ends_with(" to fit 8.4 MB\n"), "{}", answer.text);
 }
 
 #[test]

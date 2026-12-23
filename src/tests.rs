@@ -354,8 +354,9 @@ fn a_gif_becomes_a_grid_of_its_frames_in_order() {
     let made = raster("convert chat-asset:1 --format png", &[&film]).expect("a still");
     assert_eq!(size_of(&made), (3 * 661 + 16, 3 * 331 + 16));
     assert!(
-        made.line
-            .ends_with("a still of 9 of its 40 frames, 3 across"),
+        made.line.ends_with(
+            "a still of 9 of its 40 frames, 3 across, each shrunk from 1000x500 to 661x331"
+        ),
         "{}",
         made.line
     );
@@ -406,11 +407,12 @@ fn a_gif_is_at_most_2000_pixels_long_and_says_why_it_shrank() {
         "{}",
         made.line
     );
-    let tiny = pictures::png(&RgbImage::new(1, 1));
-    assert_eq!(
-        size_of(&raster("gif chat-asset:1", &[&tiny]).expect("a GIF")),
-        (1, 1)
-    );
+    let tiny = pictures::png(&RgbImage::from_pixel(1, 1, Rgb([250, 10, 10])));
+    let made = raster("gif chat-asset:1", &[&tiny]).expect("a GIF");
+    let made = image::load_from_memory(&made.bytes).expect("a picture");
+    assert_eq!((made.width(), made.height()), (1, 1));
+    let Rgb([red, green, blue]) = made.into_rgb8()[(0, 0)];
+    assert!(red > 245 && green < 15 && blue < 15, "{red} {green} {blue}");
 }
 
 #[test]
@@ -422,18 +424,208 @@ fn too_many_pixels_for_one_gif_are_refused_with_the_one_to_shrink() {
         refusal(line, &[&small, &large, &large, &large]),
         "together these are 126 million pixels, and raster gif reads up to 100 million. Shrink each first: raster convert chat-asset:4 --resize 2000x2000"
     );
-    let film = pictures::gif((1000, 1000), &[([1, 2, 3], 5); 90]);
-    let refused = refusal("gif chat-asset:1 chat-asset:2", &[&film, &large]);
-    assert!(
-        refused.ends_with("raster gif chat-asset:1 --resize 800x800"),
-        "{refused}"
-    );
     let long = pictures::gif((1000, 1000), &[([1, 2, 3], 5); 101]);
     let refused = refusal("gif chat-asset:1", &[&long]);
     assert!(
         refused.ends_with("raster convert chat-asset:1 shows 9 of its frames"),
         "{refused}"
     );
+}
+
+/// Does what each refusal says until the GIF is made, as an agent would.
+fn heeding(line: &str, mut files: Vec<Vec<u8>>) -> (Made, Vec<String>) {
+    let mut refusals = Vec::new();
+    loop {
+        let slices: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+        let refused = match raster(line, &slices) {
+            Ok(made) => return (made, refusals),
+            Err(refused) => refused,
+        };
+        assert!(!refusals.contains(&refused), "in circles: {refused}");
+        let (_, advice) = refused.rsplit_once("raster ").expect("a command");
+        let source = advice.split_whitespace().nth(1).expect("a file");
+        let number: usize = source["chat-asset:".len()..].parse().expect("a number");
+        let made = raster(advice, &slices).expect("advice that works");
+        files[number - 1] = made.bytes;
+        refusals.push(refused);
+    }
+}
+
+#[test]
+fn doing_what_a_refusal_says_makes_the_gif() {
+    let film = |size, frames| pictures::gif(size, &vec![([1, 2, 3], 5); frames]);
+    let two = "gif chat-asset:1 chat-asset:2 --resize 100x100";
+    let (made, refusals) = heeding(two, vec![film((640, 360), 240); 2]);
+    assert!(made.line.contains(", 480 frames, "), "{}", made.line);
+    assert_eq!(
+        refusals,
+        [
+            "together these are 111 million pixels, and raster gif reads up to 100 million. Shrink each first: raster gif chat-asset:2 --resize 575x575"
+        ]
+    );
+    // The photo goes first: the GIF would lose something by it.
+    let photo = pictures::png(&RgbImage::new(7000, 6000));
+    let (made, refusals) = heeding(two, vec![film((1000, 1000), 90), photo]);
+    assert!(made.line.contains(", 91 frames, "), "{}", made.line);
+    assert_eq!(refusals.len(), 1);
+    assert!(
+        refusals[0].ends_with("raster convert chat-asset:2 --resize 2000x2000"),
+        "{refusals:?}"
+    );
+    let five = "gif chat-asset:1 chat-asset:2 chat-asset:3 chat-asset:4 chat-asset:5";
+    let (_, refusals) = heeding(
+        &format!("{five} --resize 100x100"),
+        vec![film((1000, 1000), 60); 5],
+    );
+    assert!(refusals.len() <= 5, "{refusals:?}");
+    let (made, refusals) = heeding(two, vec![film((40, 30), 700), film((40, 30), 500)]);
+    assert!(made.line.contains(", 501 frames, "), "{}", made.line);
+    assert_eq!(
+        refusals,
+        [
+            "together these have 1200 frames, and raster gif reads up to 1000. Join a still of 9 frames in place of chat-asset:1: raster convert chat-asset:1"
+        ]
+    );
+}
+
+#[test]
+fn a_still_names_the_moving_gif_only_where_it_can_be_made() {
+    let line = "convert chat-asset:1 --resize 480x480";
+    for ((size, frames), says) in [
+        (((640, 360), 430), true),
+        (((640, 360), 450), false),
+        (((20, 10), 1001), false),
+    ] {
+        let film = pictures::gif(size, &vec![([1, 2, 3], 5); frames]);
+        let made = raster(line, &[&film]).expect("a still");
+        let hint = "to keep it moving: raster gif chat-asset:1 --resize 480x480";
+        assert_eq!(made.line.contains(hint), says, "{}", made.line);
+        assert_eq!(
+            raster("gif chat-asset:1 --resize 48x48", &[&film]).is_ok(),
+            says
+        );
+    }
+}
+
+/// An opaque frame that clears itself away, and then one with nothing in it.
+fn vanishing() -> Vec<u8> {
+    let mut encoder = ::gif::Encoder::new(Vec::new(), 40, 30, &[200, 0, 0]).expect("a GIF");
+    for (transparent, dispose) in [
+        (None, ::gif::DisposalMethod::Background),
+        (Some(0), ::gif::DisposalMethod::Keep),
+    ] {
+        let frame = ::gif::Frame {
+            width: 40,
+            height: 30,
+            delay: 50,
+            dispose,
+            transparent,
+            buffer: vec![0; 40 * 30].into(),
+            ..Default::default()
+        };
+        encoder.write_frame(&frame).expect("a frame");
+    }
+    encoder.into_inner().expect("a GIF")
+}
+
+#[test]
+fn a_see_through_gif_is_treated_as_any_see_through_picture() {
+    let film = vanishing();
+    let told = identify("chat-asset:1", film.clone()).expect("a GIF");
+    assert!(told.ends_with(", 2 frames, 1.0 s, see-through"), "{told}");
+    assert_eq!(
+        refusal("convert chat-asset:1 --format jpeg", &[&film]),
+        "chat-asset:1 has see-through parts and a JPEG has none. Say what goes behind it: --background white, or keep --format png"
+    );
+    // The second tile starts after the first and the gap.
+    let second = |made: &Made| {
+        let still = image::load_from_memory(&made.bytes).expect("a picture");
+        (still.color().has_alpha(), still.into_rgba8()[(68, 15)].0)
+    };
+    for line in ["convert chat-asset:1", "convert chat-asset:1 --format png"] {
+        let made = raster(line, &[&film]).expect("a still");
+        assert_eq!(made.content_type, "image/png");
+        let (alpha, pixel) = second(&made);
+        assert!(alpha && pixel[3] == 0, "{pixel:?}");
+    }
+    let line = "convert chat-asset:1 --format jpeg --background black";
+    let made = raster(line, &[&film]).expect("a still");
+    assert_eq!(made.content_type, "image/jpeg");
+    assert!(second(&made).1[0] < 30, "black behind");
+    let made = raster("gif chat-asset:1", &[&film]).expect("a GIF");
+    assert!(
+        made.line.ends_with(", white where it was see-through"),
+        "{}",
+        made.line
+    );
+}
+
+#[test]
+fn webp_is_read_and_an_animation_gives_its_first_picture_and_says_so() {
+    let picture = pictures::photo(300, 200, 1);
+    let mut webp = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
+        .encode(&picture, 300, 200, image::ExtendedColorType::Rgb8)
+        .expect("a WebP");
+    let told = identify("chat-asset:1", webp.clone()).expect("a WebP");
+    assert!(told.starts_with("WebP, 300x200, "), "{told}");
+    let made = raster("convert chat-asset:1", &[&webp]).expect("a PNG");
+    let read = image::load_from_memory(&made.bytes).expect("a picture");
+    assert!(read.into_rgb8() == picture);
+
+    // The chunk that says a PNG has two frames, put after its header.
+    let mut moving = pictures::png(&picture);
+    let says = b"\0\0\0\x08acTL\0\0\0\x02\0\0\0\0\xf3\x8d\x93\x70";
+    moving.splice(33..33, says.iter().copied());
+    let made = raster("convert chat-asset:1", &[&moving]).expect("a PNG");
+    assert!(
+        made.line.ends_with(", the first picture of an animation"),
+        "{}",
+        made.line
+    );
+    let made = raster("gif chat-asset:1 chat-asset:2", &[&webp, &moving]).expect("a GIF");
+    assert!(
+        made.line
+            .ends_with(", only the first picture of chat-asset:2, an animation"),
+        "{}",
+        made.line
+    );
+}
+
+#[test]
+fn quality_on_a_png_is_not_ignored_in_silence() {
+    let png = pictures::png(&pictures::photo(300, 200, 1));
+    let made = raster("convert chat-asset:1 --quality 40", &[&png]).expect("a PNG");
+    let says = ", --quality did nothing: it is for --format jpeg";
+    assert!(made.line.ends_with(says), "{}", made.line);
+}
+
+#[test]
+fn a_gif_of_one_frame_keeps_its_time_beside_another() {
+    let photo = pictures::png(&pictures::photo(60, 40, 1));
+    let first = raster("gif chat-asset:1 --delay 900", &[&photo]).expect("a GIF");
+    let made = raster(
+        "gif chat-asset:1 chat-asset:2 --delay 400",
+        &[&first.bytes, &photo],
+    )
+    .expect("a GIF");
+    assert!(made.line.contains(", 2 frames, 1.3 s, "), "{}", made.line);
+}
+
+#[test]
+fn a_small_picture_stays_as_large_as_it_is_in_a_gif_that_shrinks() {
+    let photo = pictures::png(&pictures::photo(1600, 1200, 1));
+    let red = pictures::png(&RgbImage::from_pixel(300, 300, Rgb([200, 10, 10])));
+    let line = "gif chat-asset:1 chat-asset:2 --max-bytes 500kB";
+    let made = raster(line, &[&photo, &red]).expect("a GIF");
+    let (width, height) = size_of(&made);
+    assert!(width < 1000 && height > 300, "{}", made.line);
+    let mut film = Film::open("chat-asset:1", made.bytes).expect("a film");
+    film.advance().expect("the photo");
+    film.advance().expect("the red one");
+    let row = height / 2;
+    let red = (0..width).filter(|x| film.canvas[(*x, row)].0[1] < 100);
+    assert_eq!(red.count(), 300);
 }
 
 #[test]
