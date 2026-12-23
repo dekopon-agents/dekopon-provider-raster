@@ -1,0 +1,671 @@
+#![allow(clippy::expect_used, clippy::panic)]
+
+#[path = "../tests/pictures/mod.rs"]
+mod pictures;
+
+use super::*;
+use dekopon_provider_sdk::{CommandRunOutcome, provider};
+use image::{AnimationDecoder, Rgb, RgbImage, codecs::gif::GifDecoder};
+use std::io::Cursor;
+
+fn command(line: &str) -> CommandRunOutcome {
+    let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+    provider::command::<RasterProvider>(&words, false)
+}
+
+/// What an agent reads when a command line is refused or only prints.
+fn printed(line: &str) -> String {
+    match command(line) {
+        CommandRunOutcome::Rendered { stdout, stderr, .. } => stdout + &stderr,
+        CommandRunOutcome::Failed { error } => error.message,
+        other => panic!("{line} runs: {other:?}"),
+    }
+}
+
+/// Parses a command line and runs it on `files`, as `chat-asset:1` onwards.
+fn raster(line: &str, files: &[&[u8]]) -> Result<Made, String> {
+    let CommandRunOutcome::Proposed {
+        capability, input, ..
+    } = command(line)
+    else {
+        panic!("{line}: {}", printed(line))
+    };
+    let file = |source: &str| {
+        let number: usize = source["chat-asset:".len()..].parse().expect("a number");
+        Ok(files[number - 1].to_vec())
+    };
+    let made = if capability.as_str() == "raster.gif" {
+        gif(&serde_json::from_value(input).expect("the input"), file)
+    } else {
+        let input: ConvertInput = serde_json::from_value(input).expect("the input");
+        file(&input.source).and_then(|bytes| convert(&input, bytes))
+    };
+    made.map_err(|error| error.to_string())
+}
+
+fn refusal(line: &str, files: &[&[u8]]) -> String {
+    raster(line, files).expect_err("a refusal")
+}
+
+fn size_of(made: &Made) -> (u32, u32) {
+    let picture = image::load_from_memory(&made.bytes).expect("a picture");
+    (picture.width(), picture.height())
+}
+
+#[test]
+fn help_opens_with_the_four_examples_and_they_all_run() {
+    let help = printed("--help");
+    assert!(
+        help.starts_with("Make a copy small enough to look at:\n"),
+        "{help}"
+    );
+    assert_eq!(printed(""), help);
+    let examples: Vec<&str> = help
+        .lines()
+        .take(8)
+        .filter_map(|line| line.trim().strip_prefix("raster "))
+        .collect();
+    assert_eq!(examples.len(), 4);
+    for example in examples {
+        assert!(
+            matches!(command(example), CommandRunOutcome::Proposed { .. }),
+            "{example}"
+        );
+    }
+    for verb in ["identify", "convert", "gif"] {
+        let help = printed(&format!("{verb} --help"));
+        let example = help
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("raster "));
+        let example = example.expect("an example first");
+        assert!(
+            matches!(command(example), CommandRunOutcome::Proposed { .. }),
+            "{example}"
+        );
+    }
+}
+
+#[test]
+fn a_wrong_word_is_answered_with_the_right_one() {
+    let photo = "convert chat-asset:3";
+    for (line, says) in [
+        ("convert photo.jpg", "like chat-asset:3"),
+        ("convert chat-asset:0", "like chat-asset:3"),
+        (
+            &format!("{photo} --crop 1500x900+10"),
+            "like 1500x900+8300+100",
+        ),
+        (
+            &format!("{photo} --crop 0x900+10+10"),
+            "like 1500x900+8300+100",
+        ),
+        (
+            &format!("{photo} --crop 10x10+-5+10"),
+            "like 1500x900+8300+100",
+        ),
+        (&format!("{photo} --resize 1600"), "like 1600x1600"),
+        (&format!("{photo} --resize 50%"), "like 1600x1600"),
+        (&format!("{photo} --resize 0x5"), "like 1600x1600"),
+        (&format!("{photo} --format gif"), "raster gif chat-asset:N"),
+        (&format!("{photo} --format webp"), "write jpeg or png"),
+        (&format!("{photo} --quality 0"), "1..=100"),
+        (&format!("{photo} --background red"), "'#RRGGBB'"),
+        (&format!("{photo} --background #12345é"), "'#RRGGBB'"),
+        (&format!("{photo} --max-bytes 5XB"), "like 5MB"),
+        (&format!("{photo} --max-bytes 0"), "like 5MB"),
+        ("gif chat-asset:3 --delay 5", "20..=600000"),
+        (
+            "gif chat-asset:1 chat-asset:2 chat-asset:3 chat-asset:4 chat-asset:5 chat-asset:6",
+            "First: raster gif chat-asset:1 chat-asset:2 chat-asset:3 chat-asset:4 chat-asset:5. Then add the rest to that GIF: raster gif chat-asset:<the GIF> chat-asset:6",
+        ),
+    ] {
+        let printed = printed(line);
+        assert!(printed.contains(says), "{line}: {printed}");
+    }
+    let piped =
+        provider::command::<RasterProvider>(&["identify".into(), "chat-asset:3".into()], true);
+    assert!(matches!(piped, CommandRunOutcome::Failed { .. }));
+}
+
+#[test]
+fn sizes_and_colours_are_read_as_people_write_them() {
+    for (text, bytes) in [
+        ("5MB", 5_000_000),
+        ("5MiB", 5_242_880),
+        ("1.5mb", 1_500_000),
+        ("500kB", 500_000),
+        ("2KiB", 2048),
+        ("812", 812),
+    ] {
+        assert_eq!(options::byte_count(text), Ok(bytes), "{text}");
+    }
+    let orange = Ok(Rgb([255, 128, 0]));
+    assert_eq!("#ff8000".parse().map(Colour::pixel), orange);
+    assert_eq!("FF8000".parse().map(Colour::pixel), orange);
+}
+
+#[test]
+fn a_box_keeps_the_shape_and_never_enlarges() {
+    for (size, bounds, fitted) in [
+        ((4032, 3024), (2000, 2000), (2000, 1500)),
+        ((3024, 4032), (2000, 2000), (1500, 2000)),
+        ((400, 300), (2000, 2000), (400, 300)),
+        ((3200, 2000), (1465, 1465), (1465, 916)),
+        ((14000, 3), (100, 100), (100, 1)),
+        ((100, 100), (50, 20), (20, 20)),
+    ] {
+        let fit = Size::new(size.0, size.1).within(Size::new(bounds.0, bounds.1));
+        assert_eq!((fit.width, fit.height), fitted, "{size:?} in {bounds:?}");
+    }
+}
+
+#[test]
+fn a_file_raster_cannot_read_says_what_to_do_instead() {
+    let heic = b"\0\0\0\x18ftypmif1\0\0\0\0mif1heic....";
+    assert_eq!(
+        refusal("convert chat-asset:1", &[heic]),
+        "chat-asset:1 is a HEIC photo, which raster can't read. first: heic --format auto chat-asset:1"
+    );
+    let avif = b"\0\0\0\x18ftypmif1\0\0\0\0mif1avif....";
+    for bytes in [
+        avif.as_slice(),
+        b"\0\0\0\x18ftypisom",
+        b"\0\0\0\0ftyp",
+        b"<svg/>",
+        b"",
+    ] {
+        let refused = refusal("convert chat-asset:1", &[bytes]);
+        assert!(
+            refused.contains("not a JPEG, PNG, WebP or GIF"),
+            "{refused}"
+        );
+    }
+    let png = pictures::png(&pictures::photo(300, 200, 1));
+    let film = pictures::gif((30, 20), &[([1, 2, 3], 5), ([4, 5, 6], 5)]);
+    for cut in [
+        &png[..500],
+        &png[..20],
+        &film[..film.len() - 9],
+        &film[..13],
+    ] {
+        let refused = refusal("convert chat-asset:1", &[cut]);
+        assert!(refused.contains("chat-asset:1 is damaged"), "{refused}");
+        assert_eq!(refusal("gif chat-asset:1", &[cut]), refused);
+    }
+}
+
+#[test]
+fn a_crop_is_cut_at_the_edge_and_refused_outside_with_the_size() {
+    let png = pictures::png(&pictures::photo(300, 200, 1));
+    let made = raster("convert chat-asset:1 --crop 100x100+250+150", &[&png]).expect("a part");
+    assert_eq!(size_of(&made), (50, 50));
+    for outside in ["10x10+300+0", "10x10+0+200"] {
+        let refused = refusal(&format!("convert chat-asset:1 --crop {outside}"), &[&png]);
+        assert_eq!(
+            refused,
+            format!(
+                "--crop {outside} is outside chat-asset:1, which is 300x200. Its left edge goes up to 299 and its top edge up to 199."
+            )
+        );
+    }
+}
+
+#[test]
+fn crop_comes_before_resize() {
+    let png = pictures::png(&pictures::photo(300, 200, 1));
+    let line = "convert chat-asset:1 --resize 50x50 --crop 100x80+150+100";
+    let made = raster(line, &[&png]).expect("a part");
+    assert_eq!(size_of(&made), (50, 40));
+    assert!(
+        made.line.ends_with("cut from 300x200, resized from 100x80"),
+        "{}",
+        made.line
+    );
+}
+
+#[test]
+fn a_jpeg_gives_up_quality_first_and_then_size_and_says_so() {
+    let png = pictures::png(&pictures::photo(1200, 900, 1));
+    let whole = raster("convert chat-asset:1 --format jpeg", &[&png]).expect("a JPEG");
+    let lowest = raster("convert chat-asset:1 --format jpeg --quality 70", &[&png]).expect("one");
+    let between = usize::midpoint(whole.bytes.len(), lowest.bytes.len());
+    let line = format!("convert chat-asset:1 --format jpeg --max-bytes {between}");
+    let made = raster(&line, &[&png]).expect("a lighter one");
+    assert_eq!(size_of(&made), (1200, 900));
+    assert_eq!(made.bytes, lowest.bytes);
+    assert!(
+        made.line.contains("lowered to quality 70 to fit "),
+        "{}",
+        made.line
+    );
+    for (format, note) in [
+        (
+            "jpeg",
+            ", shrunk from 1200x900 and lowered to quality 70 to fit 30.0 kB",
+        ),
+        ("png", ", shrunk from 1200x900 to fit 30.0 kB"),
+    ] {
+        let line = format!("convert chat-asset:1 --format {format} --max-bytes 30kB");
+        let made = raster(&line, &[&png]).expect("a smaller one");
+        assert!(made.bytes.len() <= 30_000 && size_of(&made).0 < 1200);
+        assert!(made.line.ends_with(note), "{}", made.line);
+    }
+}
+
+#[test]
+fn a_limit_nothing_fits_ends_with_one_that_works() {
+    let png = pictures::png(&pictures::photo(1200, 900, 1));
+    for command in ["convert chat-asset:1", "gif chat-asset:1"] {
+        let refused = refusal(&format!("{command} --max-bytes 100"), &[&png]);
+        assert!(
+            refused.starts_with("a limit of 100 bytes is too small: at 64x48 "),
+            "{refused}"
+        );
+        let (_, advice) = refused.split_once("Try ").expect("advice");
+        assert!(
+            raster(&format!("{command} {advice}"), &[&png]).is_ok(),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn a_see_through_picture_stays_so_as_a_png_and_its_colour_does_not_bleed() {
+    let png = pictures::see_through_png(&pictures::half_red(400, 200));
+    let made = raster("convert chat-asset:1 --resize 100x100", &[&png]).expect("a PNG");
+    let small = image::load_from_memory(&made.bytes)
+        .expect("a picture")
+        .into_rgba8();
+    assert_eq!(small.get_pixel(90, 25).0[3], 0);
+    for pixel in small.pixels().filter(|pixel| pixel.0[3] > 40) {
+        assert!(pixel.0[0] > 185, "a dark edge: {pixel:?}");
+    }
+    let opaque = "convert chat-asset:1 --crop 100x100+0+0 --format jpeg";
+    assert!(
+        raster(opaque, &[&png]).is_ok(),
+        "this part has nothing see-through"
+    );
+    let black = raster("convert chat-asset:1 --background black", &[&png]).expect("a PNG");
+    let black = image::load_from_memory(&black.bytes).expect("a picture");
+    assert!(!black.color().has_alpha());
+    assert_eq!(black.into_rgb8().get_pixel(390, 100), &Rgb([0, 0, 0]));
+}
+
+/// Frames that cover part of the canvas, with every way of clearing up after them.
+fn patchwork() -> Vec<u8> {
+    let mut encoder =
+        ::gif::Encoder::new(Vec::new(), 40, 30, &[250, 250, 0, 0, 90, 200]).expect("a GIF");
+    for (index, dispose) in [
+        ::gif::DisposalMethod::Keep,
+        ::gif::DisposalMethod::Previous,
+        ::gif::DisposalMethod::Background,
+        ::gif::DisposalMethod::Any,
+        ::gif::DisposalMethod::Previous,
+        ::gif::DisposalMethod::Keep,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let shift = u16::try_from(index).expect("few frames");
+        let (width, height) = if index == 0 { (40, 30) } else { (20, 15) };
+        let pixels = (0..width * height)
+            .map(|at| u8::from(at % 3 == 0))
+            .collect();
+        let own = (index % 2 == 1).then(|| vec![shift as u8 * 40, 0, 0, 0, 200, 0]);
+        let mut frame = ::gif::Frame {
+            width,
+            height,
+            left: shift * 5,
+            top: shift * 4,
+            dispose,
+            transparent: (index > 1).then_some(1),
+            palette: own,
+            buffer: pixels,
+            ..Default::default()
+        };
+        frame.delay = 10 + shift;
+        encoder.write_frame(&frame).expect("a frame");
+    }
+    encoder.into_inner().expect("a GIF")
+}
+
+#[test]
+fn a_gif_plays_as_another_decoder_plays_it() {
+    let bytes = patchwork();
+    let decoder = GifDecoder::new(Cursor::new(&bytes)).expect("a GIF");
+    let mut film = Film::open("chat-asset:1", bytes.clone()).expect("a film");
+    let mut played = 0;
+    for expected in decoder.into_frames() {
+        let expected = expected.expect("a frame");
+        let centis = film.advance().expect("a frame").expect("as many frames");
+        assert_eq!(u32::from(centis) * 10, expected.delay().numer_denom_ms().0);
+        assert!(film.canvas == *expected.buffer(), "frame {played}");
+        played += 1;
+    }
+    assert_eq!(played, 6);
+    assert!(film.advance().expect("the end").is_none());
+}
+
+#[test]
+fn a_gif_becomes_a_grid_of_its_frames_in_order() {
+    let shades: Vec<_> = (0..40).map(|shade| ([shade * 6, 0, 0], 10)).collect();
+    let film = pictures::gif((1000, 500), &shades);
+    let made = raster("convert chat-asset:1 --format png", &[&film]).expect("a still");
+    assert_eq!(size_of(&made), (3 * 661 + 16, 3 * 331 + 16));
+    assert!(
+        made.line.ends_with(
+            "a still of 9 of its 40 frames, 3 across, each shrunk from 1000x500 to 661x331"
+        ),
+        "{}",
+        made.line
+    );
+    let grid = image::load_from_memory(&made.bytes)
+        .expect("a picture")
+        .into_rgb8();
+    let seen: Vec<u8> = (0..9)
+        .map(|place| {
+            grid.get_pixel(place % 3 * 669 + 300, place / 3 * 339 + 150)
+                .0[0]
+        })
+        .collect();
+    assert!(seen.is_sorted_by(|a, b| a < b), "{seen:?}");
+    assert_eq!((seen[0], seen[8]), (0, 39 * 6), "the first and the last");
+
+    let line = "convert chat-asset:1 --resize 800x800 --crop 500x500+500+0";
+    let made = raster(line, &[&film]).expect("a still");
+    assert_eq!(size_of(&made), (800, 800));
+    let says = "(to keep it moving: raster gif chat-asset:1 --resize 800x800), cut from 1000x500";
+    assert!(made.line.contains(says), "{}", made.line);
+}
+
+#[test]
+fn a_gif_of_one_frame_is_a_picture_like_any_other() {
+    let film = pictures::gif((50, 40), &[([9, 99, 9], 0)]);
+    let made = raster("convert chat-asset:1", &[&film]).expect("a picture");
+    assert_eq!((made.content_type, size_of(&made)), ("image/png", (50, 40)));
+    assert!(!made.line.contains("still"), "{}", made.line);
+    let made = raster("gif chat-asset:1 --delay 500", &[&film]).expect("a GIF");
+    assert!(
+        made.line.starts_with("50x40, 1 frame, 0.5 s, "),
+        "{}",
+        made.line
+    );
+}
+
+#[test]
+fn a_gif_is_at_most_2000_pixels_long_and_says_why_it_shrank() {
+    let wide = pictures::png(&RgbImage::from_pixel(3000, 300, Rgb([10, 90, 10])));
+    let high = pictures::png(&RgbImage::from_pixel(100, 400, Rgb([90, 10, 10])));
+    let made = raster("gif chat-asset:1 chat-asset:2", &[&wide, &high]).expect("a GIF");
+    assert_eq!(size_of(&made), (2000, 400));
+    let says = "shrunk from 3000x400: a GIF is at most 2000 pixels on its longer side";
+    assert!(made.line.ends_with(says), "{}", made.line);
+    let made = raster("gif chat-asset:1 --resize 500x500", &[&wide]).expect("a GIF");
+    assert!(
+        made.line.ends_with(", resized from 3000x300"),
+        "{}",
+        made.line
+    );
+    let tiny = pictures::png(&RgbImage::from_pixel(1, 1, Rgb([250, 10, 10])));
+    let made = raster("gif chat-asset:1", &[&tiny]).expect("a GIF");
+    let made = image::load_from_memory(&made.bytes).expect("a picture");
+    assert_eq!((made.width(), made.height()), (1, 1));
+    let Rgb([red, green, blue]) = made.into_rgb8()[(0, 0)];
+    assert!(red > 245 && green < 15 && blue < 15, "{red} {green} {blue}");
+}
+
+#[test]
+fn too_many_pixels_for_one_gif_are_refused_with_the_one_to_shrink() {
+    let large = pictures::png(&RgbImage::new(7000, 6000));
+    let small = pictures::png(&RgbImage::new(10, 10));
+    let line = "gif chat-asset:1 chat-asset:2 chat-asset:3 chat-asset:4";
+    assert_eq!(
+        refusal(line, &[&small, &large, &large, &large]),
+        "together these are 126 million pixels, and raster gif reads up to 100 million. Shrink each first: raster convert chat-asset:4 --resize 2000x2000"
+    );
+    let long = pictures::gif((1000, 1000), &[([1, 2, 3], 5); 101]);
+    let refused = refusal("gif chat-asset:1", &[&long]);
+    assert!(
+        refused.ends_with("raster convert chat-asset:1 shows 9 of its frames"),
+        "{refused}"
+    );
+}
+
+/// Does what each refusal says until the GIF is made, as an agent would.
+fn heeding(line: &str, mut files: Vec<Vec<u8>>) -> (Made, Vec<String>) {
+    let mut refusals = Vec::new();
+    loop {
+        let slices: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+        let refused = match raster(line, &slices) {
+            Ok(made) => return (made, refusals),
+            Err(refused) => refused,
+        };
+        assert!(!refusals.contains(&refused), "in circles: {refused}");
+        let (_, advice) = refused.rsplit_once("raster ").expect("a command");
+        let source = advice.split_whitespace().nth(1).expect("a file");
+        let number: usize = source["chat-asset:".len()..].parse().expect("a number");
+        let made = raster(advice, &slices).expect("advice that works");
+        files[number - 1] = made.bytes;
+        refusals.push(refused);
+    }
+}
+
+#[test]
+fn doing_what_a_refusal_says_makes_the_gif() {
+    let film = |size, frames| pictures::gif(size, &vec![([1, 2, 3], 5); frames]);
+    let two = "gif chat-asset:1 chat-asset:2 --resize 100x100";
+    let (made, refusals) = heeding(two, vec![film((640, 360), 240); 2]);
+    assert!(made.line.contains(", 480 frames, "), "{}", made.line);
+    assert_eq!(
+        refusals,
+        [
+            "together these are 111 million pixels, and raster gif reads up to 100 million. Shrink each first: raster gif chat-asset:2 --resize 575x575"
+        ]
+    );
+    // The photo goes first: the GIF would lose something by it.
+    let photo = pictures::png(&RgbImage::new(7000, 6000));
+    let (made, refusals) = heeding(two, vec![film((1000, 1000), 90), photo]);
+    assert!(made.line.contains(", 91 frames, "), "{}", made.line);
+    assert_eq!(refusals.len(), 1);
+    assert!(
+        refusals[0].ends_with("raster convert chat-asset:2 --resize 2000x2000"),
+        "{refusals:?}"
+    );
+    let five = "gif chat-asset:1 chat-asset:2 chat-asset:3 chat-asset:4 chat-asset:5";
+    let (_, refusals) = heeding(
+        &format!("{five} --resize 100x100"),
+        vec![film((1000, 1000), 60); 5],
+    );
+    assert!(refusals.len() <= 5, "{refusals:?}");
+    let (made, refusals) = heeding(two, vec![film((40, 30), 700), film((40, 30), 500)]);
+    assert!(made.line.contains(", 501 frames, "), "{}", made.line);
+    assert_eq!(
+        refusals,
+        [
+            "together these have 1200 frames, and raster gif reads up to 1000. Join a still of 9 frames in place of chat-asset:1: raster convert chat-asset:1"
+        ]
+    );
+}
+
+#[test]
+fn a_still_names_the_moving_gif_only_where_it_can_be_made() {
+    let line = "convert chat-asset:1 --resize 480x480";
+    for ((size, frames), says) in [
+        (((640, 360), 430), true),
+        (((640, 360), 450), false),
+        (((20, 10), 1001), false),
+    ] {
+        let film = pictures::gif(size, &vec![([1, 2, 3], 5); frames]);
+        let made = raster(line, &[&film]).expect("a still");
+        let hint = "to keep it moving: raster gif chat-asset:1 --resize 480x480";
+        assert_eq!(made.line.contains(hint), says, "{}", made.line);
+        assert_eq!(
+            raster("gif chat-asset:1 --resize 48x48", &[&film]).is_ok(),
+            says
+        );
+    }
+}
+
+/// An opaque frame that clears itself away, and then one with nothing in it.
+fn vanishing() -> Vec<u8> {
+    let mut encoder = ::gif::Encoder::new(Vec::new(), 40, 30, &[200, 0, 0]).expect("a GIF");
+    for (transparent, dispose) in [
+        (None, ::gif::DisposalMethod::Background),
+        (Some(0), ::gif::DisposalMethod::Keep),
+    ] {
+        let frame = ::gif::Frame {
+            width: 40,
+            height: 30,
+            delay: 50,
+            dispose,
+            transparent,
+            buffer: vec![0; 40 * 30].into(),
+            ..Default::default()
+        };
+        encoder.write_frame(&frame).expect("a frame");
+    }
+    encoder.into_inner().expect("a GIF")
+}
+
+#[test]
+fn a_see_through_gif_is_treated_as_any_see_through_picture() {
+    let film = vanishing();
+    let told = identify("chat-asset:1", film.clone()).expect("a GIF");
+    assert!(told.ends_with(", 2 frames, 1.0 s, see-through"), "{told}");
+    assert_eq!(
+        refusal("convert chat-asset:1 --format jpeg", &[&film]),
+        "chat-asset:1 has see-through parts and a JPEG has none. Say what goes behind it: --background white, or keep --format png"
+    );
+    // The second tile starts after the first and the gap.
+    let second = |made: &Made| {
+        let still = image::load_from_memory(&made.bytes).expect("a picture");
+        (still.color().has_alpha(), still.into_rgba8()[(68, 15)].0)
+    };
+    for line in ["convert chat-asset:1", "convert chat-asset:1 --format png"] {
+        let made = raster(line, &[&film]).expect("a still");
+        assert_eq!(made.content_type, "image/png");
+        let (alpha, pixel) = second(&made);
+        assert!(alpha && pixel[3] == 0, "{pixel:?}");
+    }
+    let line = "convert chat-asset:1 --format jpeg --background black";
+    let made = raster(line, &[&film]).expect("a still");
+    assert_eq!(made.content_type, "image/jpeg");
+    assert!(second(&made).1[0] < 30, "black behind");
+    let made = raster("gif chat-asset:1", &[&film]).expect("a GIF");
+    assert!(
+        made.line.ends_with(", white where it was see-through"),
+        "{}",
+        made.line
+    );
+}
+
+#[test]
+fn webp_is_read_and_an_animation_gives_its_first_picture_and_says_so() {
+    let picture = pictures::photo(300, 200, 1);
+    let mut webp = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
+        .encode(&picture, 300, 200, image::ExtendedColorType::Rgb8)
+        .expect("a WebP");
+    let told = identify("chat-asset:1", webp.clone()).expect("a WebP");
+    assert!(told.starts_with("WebP, 300x200, "), "{told}");
+    let made = raster("convert chat-asset:1", &[&webp]).expect("a PNG");
+    let read = image::load_from_memory(&made.bytes).expect("a picture");
+    assert!(read.into_rgb8() == picture);
+
+    // The chunk that says a PNG has two frames, put after its header.
+    let mut moving = pictures::png(&picture);
+    let says = b"\0\0\0\x08acTL\0\0\0\x02\0\0\0\0\xf3\x8d\x93\x70";
+    moving.splice(33..33, says.iter().copied());
+    let made = raster("convert chat-asset:1", &[&moving]).expect("a PNG");
+    assert!(
+        made.line.ends_with(", the first picture of an animation"),
+        "{}",
+        made.line
+    );
+    let made = raster("gif chat-asset:1 chat-asset:2", &[&webp, &moving]).expect("a GIF");
+    assert!(
+        made.line
+            .ends_with(", only the first picture of chat-asset:2, an animation"),
+        "{}",
+        made.line
+    );
+}
+
+#[test]
+fn quality_on_a_png_is_not_ignored_in_silence() {
+    let png = pictures::png(&pictures::photo(300, 200, 1));
+    let made = raster("convert chat-asset:1 --quality 40", &[&png]).expect("a PNG");
+    let says = ", --quality did nothing: it is for --format jpeg";
+    assert!(made.line.ends_with(says), "{}", made.line);
+}
+
+#[test]
+fn a_gif_of_one_frame_keeps_its_time_beside_another() {
+    let photo = pictures::png(&pictures::photo(60, 40, 1));
+    let first = raster("gif chat-asset:1 --delay 900", &[&photo]).expect("a GIF");
+    let made = raster(
+        "gif chat-asset:1 chat-asset:2 --delay 400",
+        &[&first.bytes, &photo],
+    )
+    .expect("a GIF");
+    assert!(made.line.contains(", 2 frames, 1.3 s, "), "{}", made.line);
+}
+
+#[test]
+fn a_small_picture_stays_as_large_as_it_is_in_a_gif_that_shrinks() {
+    let photo = pictures::png(&pictures::photo(1600, 1200, 1));
+    let red = pictures::png(&RgbImage::from_pixel(300, 300, Rgb([200, 10, 10])));
+    let line = "gif chat-asset:1 chat-asset:2 --max-bytes 500kB";
+    let made = raster(line, &[&photo, &red]).expect("a GIF");
+    let (width, height) = size_of(&made);
+    assert!(width < 1000 && height > 300, "{}", made.line);
+    let mut film = Film::open("chat-asset:1", made.bytes).expect("a film");
+    film.advance().expect("the photo");
+    film.advance().expect("the red one");
+    let row = height / 2;
+    let red = (0..width).filter(|x| film.canvas[(*x, row)].0[1] < 100);
+    assert_eq!(red.count(), 300);
+}
+
+#[test]
+fn fewer_pixels_fit_with_16_bits_a_colour() {
+    let mut png = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new(&mut png);
+    let deep = image::ExtendedColorType::Rgb16;
+    image::ImageEncoder::write_image(encoder, &vec![0; 6000 * 6000 * 6], 6000, 6000, deep)
+        .expect("a PNG");
+    assert_eq!(
+        refusal("convert chat-asset:1", &[&png]),
+        "chat-asset:1 is 6000x6000, 36 million pixels, and raster reads up to 34 million with 16 bits a colour. Ask for a smaller copy of it."
+    );
+}
+
+#[test]
+fn identify_tells_frames_and_see_through_parts() {
+    let film = pictures::gif((50, 40), &[([9, 99, 9], 50), ([9, 9, 99], 0)]);
+    let film = identify("chat-asset:1", film).expect("a GIF");
+    assert!(film.starts_with("GIF, 50x40, "), "{film}");
+    assert!(
+        film.ends_with(" bytes, 2 frames, 0.6 s, not see-through"),
+        "{film}"
+    );
+    let png = pictures::see_through_png(&pictures::half_red(40, 20));
+    let png = identify("chat-asset:1", png).expect("a PNG");
+    assert!(png.ends_with(", 1 frame, see-through"), "{png}");
+}
+
+#[test]
+fn a_closed_pipe_is_an_error_with_its_cause() {
+    struct Closed;
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let error = answer(&mut Closed, "line").expect_err("closed");
+    assert!(error.to_string().contains("broken pipe"), "{error}");
+}

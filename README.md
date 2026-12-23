@@ -1,8 +1,41 @@
 # dekopon-provider-raster
 
-A Dekopon provider. `dekopon-provider-raster` shrinks, crops and converts the pictures in a chat, and makes GIFs of them.
+A Dekopon provider. The `raster` command shrinks, crops and converts the pictures in a chat, and makes GIFs of them. Each command attaches a new picture and leaves the original alone. Nothing is sent: that takes a separately authorized `asset send`.
 
-It does nothing yet: the `raster` command word has a help page and no features.
+```sh
+raster identify chat-asset:3
+raster convert chat-asset:3 --resize 1600x1600
+raster convert chat-asset:3 --crop 1500x900+8300+100
+raster convert chat-asset:3 --format jpeg --max-bytes 1MB
+raster gif chat-asset:3 chat-asset:4 chat-asset:5 --delay 900 --max-bytes 5MB
+```
+
+The answer is one line that says what was made, and what was given up to make it fit:
+
+```text
+1465x916, 3 frames, 2.7 s, 4.75 MB, shrunk from 3200x2000 to fit 5.0 MB
+```
+
+## What it does
+
+- Reads JPEG, PNG, WebP and GIF, up to 100 MiB and 48 Mi pixels (32 Mi with 16 bits a colour, or 24 Mi if some of it can be see-through). Writes JPEG, PNG and GIF, up to 8 MiB. Of an animated PNG or WebP it reads the first picture, and says so.
+- `convert` crops first, then resizes to fit within the box. It keeps the shape and never enlarges. A photo comes out upright, and its other metadata, such as where it was taken, is dropped.
+- `gif` puts one to five files on one canvas, in order, white where a picture doesn't fill it, at most 2000 pixels on the longer side. A GIF adds its own frames at its own speed, so a second command can add more pictures to the first GIF. Its files may have 1000 frames and 100 million pixels together, counting every frame. Hundreds of frames can come out smaller than asked, so that the call doesn't run out of fuel, and the answer says so.
+- `convert` of a GIF gives a still: up to nine of its frames in a grid, left to right. It is a JPEG, or a PNG where the frames are see-through.
+- A result over 8 MiB, or over `--max-bytes`, gives up JPEG quality down to 70, and then size, until it fits.
+- Every refusal says what to type next, where something can be typed.
+
+## Authorization and limits
+
+| Capability | Effect | Needs |
+| --- | --- | --- |
+| `raster.identify` | read-only | nothing beyond the picture it is passed |
+| `raster.convert` | local-write | the asset `attach` grant |
+| `raster.gif` | local-write | the asset `attach` grant |
+
+The risk of all three is low. A repeated `convert`, or a repeated `gif` of one file, can be answered with the picture the first one made.
+
+The largest pictures need 100 billion fuel, 512 MiB of memory and a 120-second timeout, which are above the broker's defaults. The host's isolation is mandatory: the pictures come from anyone.
 
 ## Building and testing
 
@@ -12,5 +45,7 @@ With [provider-workflows](https://github.com/dekopon-agents/provider-workflows) 
 ../provider-workflows/build.sh                     # writes raster-provider.wasm
 DEKOPON_PROVIDER_COMPONENT=$PWD/raster-provider.wasm cargo test --locked
 ```
+
+`tests/component.rs` runs whole command lines on the built component under those three limits. The tests draw their own pictures.
 
 Licensed under either of Apache-2.0 or MIT, at your option.
