@@ -53,7 +53,7 @@ fn size_of(made: &Made) -> (u32, u32) {
 }
 
 #[test]
-fn help_opens_with_the_four_examples_and_they_all_run() {
+fn help_opens_with_the_five_examples_and_they_all_run() {
     let help = printed("--help");
     assert!(
         help.starts_with("Make a copy small enough to look at:\n"),
@@ -62,10 +62,10 @@ fn help_opens_with_the_four_examples_and_they_all_run() {
     assert_eq!(printed(""), help);
     let examples: Vec<&str> = help
         .lines()
-        .take(8)
+        .take(10)
         .filter_map(|line| line.trim().strip_prefix("raster "))
         .collect();
-    assert_eq!(examples.len(), 4);
+    assert_eq!(examples.len(), 5);
     for example in examples {
         assert!(
             matches!(command(example), CommandRunOutcome::Proposed { .. }),
@@ -84,6 +84,36 @@ fn help_opens_with_the_four_examples_and_they_all_run() {
             "{example}"
         );
     }
+}
+
+/// The page every agent has in front of it, on every turn.
+#[test]
+fn the_first_page_says_what_raster_is_for_and_stays_short() {
+    let help = printed("--help");
+    assert!(help.len() < 1_500, "{} bytes", help.len());
+    let page = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for fact in [
+        "every word and colour stays, and you set the order and how long each one shows. Draws nothing new.",
+        "No HEIC: heic converts the photo. No video: ask for screenshots of it.",
+        "Don't open a GIF, a model can't: raster convert chat-asset:N gives a still of its frames.",
+        "raster gif chat-asset:3 --grid 3x3 --delay 120",
+    ] {
+        assert!(page.contains(fact), "{fact}: {help}");
+    }
+}
+
+#[test]
+fn gif_help_shows_how_to_give_each_picture_its_own_time() {
+    let help = printed("gif --help");
+    let page = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    let says = "raster gif chat-asset:3 --delay 500, then raster gif chat-asset:<that GIF> chat-asset:4 --delay 3000";
+    assert!(page.contains(says), "{help}");
+    let photo = pictures::png(&pictures::photo(60, 40, 1));
+    let first = raster("gif chat-asset:1 --delay 500", &[&photo]).expect("a GIF");
+    let line = "gif chat-asset:1 chat-asset:2 --delay 3000";
+    let made = raster(line, &[&first.bytes, &photo]).expect("a GIF");
+    let delays: Vec<u16> = played(&made).iter().map(|(_, centis)| *centis).collect();
+    assert_eq!(delays, [50, 300]);
 }
 
 #[test]
@@ -115,6 +145,22 @@ fn a_wrong_word_is_answered_with_the_right_one() {
         (&format!("{photo} --max-bytes 5XB"), "like 5MB"),
         (&format!("{photo} --max-bytes 0"), "like 5MB"),
         ("gif chat-asset:3 --delay 5", "20..=600000"),
+        (
+            "gif chat-asset:3 --grid 3",
+            "2 to 25 cells together, like 3x3",
+        ),
+        (
+            "gif chat-asset:3 --grid 0x9",
+            "2 to 25 cells together, like 3x3",
+        ),
+        (
+            "gif chat-asset:3 --grid 1x1",
+            "2 to 25 cells together, like 3x3",
+        ),
+        (
+            "gif chat-asset:3 --grid 2x13",
+            "2 to 25 cells together, like 3x3",
+        ),
         (
             "gif chat-asset:1 chat-asset:2 chat-asset:3 chat-asset:4 chat-asset:5 chat-asset:6",
             "First: raster gif chat-asset:1 chat-asset:2 chat-asset:3 chat-asset:4 chat-asset:5. Then add the rest to that GIF: raster gif chat-asset:<the GIF> chat-asset:6",
@@ -391,6 +437,141 @@ fn a_gif_of_one_frame_is_a_picture_like_any_other() {
         "{}",
         made.line
     );
+}
+
+/// Each frame of a GIF, with its hundredths of a second.
+fn played(made: &Made) -> Vec<(RgbImage, u16)> {
+    let mut film = Film::open("chat-asset:1", made.bytes.clone()).expect("a film");
+    let mut frames = Vec::new();
+    while let Some(centis) = film.advance().expect("a frame") {
+        let frame = DynamicImage::from(film.canvas.clone());
+        frames.push((frame.into_rgb8(), centis));
+    }
+    frames
+}
+
+/// Each frame is its own cell: its colour, its number, and nothing of a neighbour or a line.
+fn are_the_cells(frames: &[(RgbImage, u16)]) {
+    for (index, (frame, _)) in (0..).zip(frames) {
+        let near = |pixel: &Rgb<u8>, colour: Rgb<u8>| {
+            let apart = |(a, b): (&u8, &u8)| a.abs_diff(*b) < 9;
+            pixel.0.iter().zip(&colour.0).all(apart)
+        };
+        let own = pictures::cell_colour(index);
+        let black = |pixel: &Rgb<u8>| near(pixel, Rgb([0; 3]));
+        let strange = frame
+            .pixels()
+            .find(|pixel| !near(pixel, own) && !black(pixel));
+        assert_eq!(strange, None, "frame {index}, which is {own:?}");
+        let row: Vec<bool> = (0..frame.width()).map(|x| black(&frame[(x, 45)])).collect();
+        let squares = row.windows(2).filter(|pair| !pair[0] && pair[1]).count();
+        assert_eq!(squares as u32, index + 1, "the number of frame {index}");
+    }
+}
+
+#[test]
+fn a_grid_cuts_one_picture_into_its_frames_in_order() {
+    for (size, grid, line, starts, cells) in [
+        (
+            (1254, 1254),
+            (3, 3),
+            5,
+            "410x410, 9 frames, 1.1 s, ",
+            "418x418",
+        ),
+        (
+            (1672, 941),
+            (4, 2),
+            3,
+            "410x460, 8 frames, 1.0 s, ",
+            "418x470",
+        ),
+        // Neither side divides evenly, and no cell is larger than another.
+        (
+            (1100, 1000),
+            (3, 3),
+            0,
+            "358x327, 9 frames, 1.1 s, ",
+            "366x333",
+        ),
+        (
+            (2399, 701),
+            (5, 1),
+            5,
+            "469x687, 5 frames, 0.6 s, ",
+            "479x701",
+        ),
+    ] {
+        let png = pictures::png(&pictures::sheet(size, grid, line));
+        let command = format!("gif chat-asset:1 --grid {}x{} --delay 120", grid.0, grid.1);
+        let made = raster(&command, &[&png]).expect("a GIF");
+        let says = format!(", {cells} cells of {}x{}, 1% trimmed", size.0, size.1);
+        let line = &made.line;
+        assert!(line.starts_with(starts) && line.ends_with(&says), "{line}");
+        let frames = played(&made);
+        assert_eq!(frames.len() as u32, grid.0 * grid.1);
+        assert!(frames.iter().all(|(_, centis)| *centis == 12));
+        are_the_cells(&frames);
+    }
+}
+
+#[test]
+fn a_grid_cuts_the_stills_and_a_gif_beside_them_adds_its_frames() {
+    let film = pictures::gif((410, 410), &[([200, 9, 9], 30), ([9, 9, 200], 40)]);
+    let sheet = pictures::png(&pictures::sheet((1254, 1254), (3, 3), 5));
+    let line = "gif chat-asset:1 chat-asset:2 --grid 3x3 --delay 120";
+    let made = raster(line, &[&film, &sheet]).expect("a GIF");
+    let frames = played(&made);
+    let delays: Vec<u16> = frames.iter().map(|(_, centis)| *centis).collect();
+    assert_eq!(delays, [30, 40, 12, 12, 12, 12, 12, 12, 12, 12, 12]);
+    are_the_cells(&frames[2..]);
+
+    // One picture with its own time, as `gif --help` makes it, is a GIF too.
+    let title = pictures::gif((410, 410), &[([200, 9, 9], 300)]);
+    let made = raster(line, &[&title, &sheet]).expect("a GIF");
+    assert!(made.line.contains(", 10 frames, 4.1 s, "), "{}", made.line);
+    let made = raster("gif chat-asset:1 --grid 3x3", &[&film]).expect("a GIF");
+    let says = ", --grid did nothing: it cuts pictures, not GIFs";
+    assert!(
+        made.line.contains(", 2 frames, ") && made.line.ends_with(says),
+        "{}",
+        made.line
+    );
+
+    let other = pictures::png(&pictures::sheet((900, 600), (3, 3), 0));
+    let line = "gif chat-asset:1 chat-asset:1 chat-asset:2 --grid 3x3 --max-bytes 50kB";
+    let made = raster(line, &[&sheet, &other]).expect("a GIF");
+    let says = "418x418 cells of 1254x1254, 1% trimmed, 300x200 cells of 900x600, 1% trimmed, shrunk from 410x410 to fit 50.0 kB";
+    assert!(
+        made.line.contains(", 27 frames, ") && made.line.ends_with(says),
+        "{}",
+        made.line
+    );
+}
+
+#[test]
+fn a_grid_too_fine_for_the_picture_is_refused_with_its_size() {
+    let small = pictures::png(&RgbImage::new(79, 48));
+    assert_eq!(
+        refusal("gif chat-asset:1 --grid 5x3", &[&small]),
+        "--grid 5x3 cuts chat-asset:1, which is 79x48, into cells of 15x16, and a cell is at least 16 pixels on each side. This picture has room for up to 4 columns and 3 rows."
+    );
+    let made = raster("gif chat-asset:1 --grid 4x3", &[&small]).expect("a GIF");
+    assert_eq!(size_of(&made), (17, 14));
+}
+
+#[test]
+fn the_cells_of_a_grid_count_as_frames_beside_a_long_gif() {
+    let sheet = pictures::png(&pictures::sheet((90, 90), (3, 3), 0));
+    let line = "gif chat-asset:1 chat-asset:2 --grid 3x3";
+    let film = |frames| pictures::gif((20, 20), &vec![([1, 2, 3], 5); frames]);
+    let refused = refusal(line, &[&film(992), &sheet]);
+    assert!(
+        refused.starts_with("together these have 1001 frames, "),
+        "{refused}"
+    );
+    let made = raster(line, &[&film(991), &sheet]).expect("a GIF");
+    assert!(made.line.contains(", 1000 frames, "), "{}", made.line);
 }
 
 #[test]

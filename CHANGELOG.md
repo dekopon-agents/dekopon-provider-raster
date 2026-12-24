@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- `raster gif --grid 3x3` cuts one picture of nine frames into a GIF.
+- The first page of help says what `raster` is for, what it can't read, and how to look at a GIF.
+
 ## [0.1.0] - 2026-12-23
 
 - `raster identify` says a picture's format, size, bytes and frames, and whether it is see-through.

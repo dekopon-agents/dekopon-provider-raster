@@ -1,7 +1,7 @@
 //! Reads a picture upright, and a GIF frame by frame.
 use crate::{
     MAX_GIF_FRAMES, MAX_GIF_PIXELS, MAX_PIXELS, RasterError,
-    options::{Crop, Size},
+    options::{Crop, Grid, Size},
 };
 use gif::{ColorOutput, DecodeOptions, DisposalMethod, MemoryLimit};
 use image::{
@@ -49,6 +49,11 @@ impl Header {
 
     pub(crate) fn pixels(&self) -> u64 {
         self.size.pixels().saturating_mul(self.frames())
+    }
+
+    /// The grid that cuts it: none for a GIF, which has its frames already.
+    pub(crate) fn grid(&self, asked: Option<Grid>) -> Option<Grid> {
+        asked.filter(|_| self.format != ImageFormat::Gif)
     }
 
     /// Whether `raster gif` takes it, with nothing else beside it.

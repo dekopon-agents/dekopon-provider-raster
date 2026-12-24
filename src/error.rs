@@ -1,7 +1,7 @@
 //! Every way a command fails. Each says what to type next, where something can be typed.
 use crate::{
-    MAX_GIF_FRAMES, MAX_GIF_PIXELS, MAX_INPUT_BYTES, STILL_FRAMES,
-    options::{Crop, Size, millions, round_weight, weight},
+    MAX_GIF_FRAMES, MAX_GIF_PIXELS, MAX_INPUT_BYTES, SMALLEST_CELL, STILL_FRAMES,
+    options::{Crop, Grid, Size, millions, round_weight, weight},
 };
 use dekopon_provider_sdk::{
     asset::AssetError,
@@ -36,6 +36,12 @@ pub enum RasterError {
     CropOutside {
         source: String,
         crop: Crop,
+        size: Size,
+    },
+    /// The grid leaves cells too small to show anything.
+    GridTooFine {
+        source: String,
+        grid: Grid,
         size: Size,
     },
     SeeThrough {
@@ -108,6 +114,13 @@ impl fmt::Display for RasterError {
                 size.width.saturating_sub(1),
                 size.height.saturating_sub(1)
             ),
+            Self::GridTooFine { source, grid, size } => write!(
+                f,
+                "--grid {grid} cuts {source}, which is {size}, into cells of {}, and a cell is at least {SMALLEST_CELL} pixels on each side. This picture has room for up to {} columns and {} rows.",
+                grid.cell(*size),
+                size.width / SMALLEST_CELL,
+                size.height / SMALLEST_CELL
+            ),
             Self::SeeThrough { source } => write!(
                 f,
                 "{source} has see-through parts and a JPEG has none. Say what goes behind it: --background white, or keep --format png"
@@ -167,6 +180,7 @@ impl Failure for RasterError {
             | Self::TooManyFramesTogether { .. }
             | Self::TooManyPixelsTogether { .. } => "pixel-limit",
             Self::CropOutside { .. } => "crop-outside",
+            Self::GridTooFine { .. } => "grid-too-fine",
             Self::SeeThrough { .. } => "see-through",
             Self::FileCount => "file-count",
             Self::CannotFit { .. } => "cannot-fit",

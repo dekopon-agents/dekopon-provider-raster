@@ -15,7 +15,7 @@ use dekopon_provider_sdk::provider::{Assets, Capability, Proposal, Provider, Std
 use dekopon_provider_sdk::{EffectKind, Reuse, RiskLevel};
 use encode::{Fitted, Format, Frame, Held, flattened, resized};
 use image::{DynamicImage, ImageFormat};
-use options::{Colour, Crop, Size, limit, round_weight, weight};
+use options::{Colour, Crop, Grid, Size, limit, round_weight, weight};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -40,6 +40,8 @@ const MAX_FILES: usize = 5;
 const LARGEST_GIF: Size = Size::new(2000, 2000);
 /// The most frames of a GIF that a still of it shows.
 const STILL_FRAMES: u64 = 9;
+/// A cell of a grid with a shorter side shows nothing worth a frame.
+const SMALLEST_CELL: u32 = 16;
 const DEFAULT_QUALITY: u8 = 88;
 const DEFAULT_DELAY_MS: u32 = 700;
 
@@ -51,14 +53,16 @@ Cut out a part that was too small to read:
 Make one small enough to send on:
   raster convert chat-asset:3 --format jpeg --max-bytes 1MB
 Make a looping GIF:
-  raster gif chat-asset:3 chat-asset:4 chat-asset:5 --delay 900 --max-bytes 5MB";
+  raster gif chat-asset:3 chat-asset:4 chat-asset:5 --delay 900 --max-bytes 5MB
+Make one of a single picture that holds nine frames, 3 by 3:
+  raster gif chat-asset:3 --grid 3x3 --delay 120";
 
 #[derive(Parser)]
 #[command(
     name = "raster",
     version,
     before_help = EXAMPLES,
-    about = "Shrink, crop and convert pictures, and make GIFs. Reads JPEG, PNG, WebP and GIF, up to 100 MiB and 50 million pixels. Attaches a new picture of at most 8 MiB, leaves the original alone and sends nothing: use asset send for that. Free, and takes seconds.",
+    about = "Shrink, crop and convert pictures, and join them into GIFs, exactly: every word and colour stays, and you set the order and how long each one shows. Draws nothing new. Reads JPEG, PNG, WebP and GIF, up to 100 MiB and 50 million pixels. No HEIC: heic converts the photo. No video: ask for screenshots of it. Attaches a new picture of at most 8 MiB and sends nothing: use asset send for that. Free, and takes seconds. Don't open a GIF, a model can't: raster convert chat-asset:N gives a still of its frames.",
     arg_required_else_help = true
 )]
 pub struct RasterArgs {
@@ -80,7 +84,7 @@ enum Command {
     /// Make a looping GIF of one to five pictures or GIFs, in order
     #[command(
         before_help = "raster gif chat-asset:3 chat-asset:4 chat-asset:5 --delay 900 --max-bytes 5MB",
-        after_help = "At most 2000 pixels on the longer side, and smaller when hundreds of frames are too much work; white where a picture doesn't fill it. A GIF adds its own frames at its own speed, so add a sixth picture with a second command: raster gif chat-asset:<the GIF> chat-asset:8. Give that GIF's size as --resize to make the new picture as large as the others. Together they may have 1000 frames and 100 million pixels. To see what a GIF shows: raster convert chat-asset:<the GIF>"
+        after_help = "At most 2000 pixels on the longer side, and smaller when hundreds of frames are too much work; white where a picture doesn't fill it. A GIF adds its own frames at its own speed, so add a sixth picture with a second command: raster gif chat-asset:<the GIF> chat-asset:8. Give that GIF's size as --resize to make the new picture as large as the others. Together they may have 1000 frames and 100 million pixels. To give each picture its own time, start with one and add the next to that GIF: raster gif chat-asset:3 --delay 500, then raster gif chat-asset:<that GIF> chat-asset:4 --delay 3000. --grid 3x3 cuts one picture of nine frames into them, and 1% off each side of a cell, where a line may be. To see what a GIF shows: raster convert chat-asset:<the GIF>"
     )]
     Gif(GifInput),
 }
@@ -138,6 +142,10 @@ pub struct GifInput {
     #[schemars(range(min = 20, max = 600_000))]
     #[serde(skip_serializing_if = "Option::is_none")]
     delay: Option<u32>,
+    /// Cut each picture into equal cells, columns by rows, 2 to 25 together: each is a frame, left to right, then down. A GIF is not cut
+    #[arg(long, value_name = "CxR")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grid: Option<Grid>,
     /// Fit within this many pixels; keeps the shape and never enlarges
     #[arg(long, value_name = "WxH")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -435,11 +443,23 @@ fn gif(
             }
         } else {
             fuel -= header.pixels() * PHOTO_READ_FUEL;
-            take(decode::picture(source, header, bytes)?, delay)?;
+            let whole = decode::picture(source, header, bytes)?;
+            match input.grid {
+                None => take(whole, delay)?,
+                Some(grid) => {
+                    for part in grid.parts(header.size) {
+                        let part = whole.crop_imm(part.x, part.y, part.width, part.height);
+                        take(part, delay)?;
+                    }
+                }
+            }
         }
     }
     let canvas = |sizes: &mut dyn Iterator<Item = Size>| sizes.fold(Size::new(1, 1), Size::and);
-    let before = canvas(&mut headers.iter().map(|header| header.size));
+    let before = canvas(&mut headers.iter().map(|header| {
+        let grid = header.grid(input.grid);
+        grid.map_or(header.size, |grid| grid.trimmed(header.size))
+    }));
     let asked = canvas(
         &mut frames
             .iter()
@@ -457,6 +477,9 @@ fn gif(
         seconds(centis),
         weight(bytes.len())
     );
+    if let Some(grid) = input.grid {
+        line += &cut_into(grid, &headers);
+    }
     if size != asked {
         line += &match held {
             Held::Weight => format!(", shrunk from {before} to fit {}", round_weight(limit)),
@@ -485,6 +508,21 @@ fn gif(
     })
 }
 
+/// Says how large the cells of each picture were, once for pictures of one size.
+fn cut_into(grid: Grid, headers: &[Header]) -> String {
+    let mut sizes: Vec<Size> = Vec::new();
+    for header in headers {
+        if header.grid(Some(grid)).is_some() && !sizes.contains(&header.size) {
+            sizes.push(header.size);
+        }
+    }
+    if sizes.is_empty() {
+        return ", --grid did nothing: it cuts pictures, not GIFs".to_owned();
+    }
+    let cells = |size: &Size| format!(", {} cells of {size}, 1% trimmed", grid.cell(*size));
+    sizes.iter().map(cells).collect()
+}
+
 /// Looks at every file before the first is decoded, so that too much is refused at once.
 fn headers(
     input: &GifInput,
@@ -507,7 +545,20 @@ fn headers(
             pixels: header.pixels(),
         });
     }
-    let frames = headers.iter().map(Header::frames).sum();
+    for (source, header) in files() {
+        if let Some(grid) = header.grid(input.grid) {
+            let cell = grid.cell(header.size);
+            if cell.width.min(cell.height) < SMALLEST_CELL {
+                return Err(RasterError::GridTooFine {
+                    source: source.clone(),
+                    grid,
+                    size: header.size,
+                });
+            }
+        }
+    }
+    let shown = |header: &Header| header.grid(input.grid).map_or(header.frames(), Grid::cells);
+    let frames = headers.iter().map(shown).sum();
     if frames > MAX_GIF_FRAMES {
         return Err(RasterError::TooManyFramesTogether {
             longest: longest.clone(),
