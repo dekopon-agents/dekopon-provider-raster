@@ -3,6 +3,7 @@
 
 mod live;
 mod pictures;
+mod videos;
 
 use dekopon_provider_sdk_testkit::{ConformanceError, conformance};
 use dekopon_raster_provider::RasterProvider;
@@ -315,7 +316,7 @@ fn a_long_gif_finishes_or_is_refused_with_what_to_type() {
     let refused = run("gif chat-asset:1", &[&long]);
     assert_eq!(
         refused.text.trim(),
-        "chat-asset:1 has 1200 frames, 1106 million pixels; raster gif reads up to 1000 frames and 100 million pixels. raster convert chat-asset:1 shows 9 of its frames"
+        "chat-asset:1 has 1200 frames, 1106 million pixels; raster makes a GIF or a video of up to 1000 frames and 100 million pixels. raster convert chat-asset:1 shows 9 of its frames"
     );
     let answer = run("gif chat-asset:1 --resize 640x640", &[&joined]);
     within_limits(&answer);
@@ -380,4 +381,104 @@ fn identify_says_what_a_picture_is_and_attaches_nothing() {
         answer.text
     );
     assert!(answer.files.is_empty());
+}
+
+const TO_VIDEO: &str = "convert chat-asset:1 --format mp4";
+
+fn video_within_limits(line: &str, film: &[u8]) -> (Answer, videos::Video) {
+    let answer = run(line, &[film]);
+    within_limits(&answer);
+    let [(content_type, bytes)] = answer.files.as_slice() else {
+        panic!("one attachment: {}", answer.text)
+    };
+    assert_eq!(content_type, "video/mp4");
+    assert!(bytes.len() <= 8 * 1024 * 1024);
+    let video = videos::read(bytes);
+    assert_eq!(video.boxes, ["ftyp", "moov", "mdat"]);
+    (answer, video)
+}
+
+#[test]
+fn a_gif_of_nine_frames_becomes_a_video_that_shows_them_as_it_does() {
+    let sheet = pictures::png(&pictures::sheet((1254, 1254), (3, 3), 5));
+    let gif = run("gif chat-asset:1 --grid 3x3 --delay 110", &[&sheet]);
+    let (answer, video) = video_within_limits(TO_VIDEO, &gif.files[0].1);
+    let says = "410x410, 9 frames, played 7 times, 6.9 s, ";
+    assert!(answer.text.starts_with(says), "{}", answer.text);
+    assert_eq!((video.size, video.millis), ((410, 410), 9 * 110 * 7));
+    // Constrained Baseline is profile 66 with the second limit set. No frame looks ahead.
+    assert_eq!((video.profile[0], video.profile[1] & 0x40), (66, 0x40));
+    assert_eq!(video.kinds, "IPPPPPPPP".repeat(7));
+    assert_eq!(video.keys, [1, 10, 19, 28, 37, 46, 55]);
+    let drawn = frames_of(&gif);
+    let shown = video.one_of(7);
+    assert_eq!(shown.len(), 9);
+    for (index, (frame, delay)) in shown.iter().enumerate() {
+        assert_eq!(*delay, 110);
+        let apart = |other: usize| videos::apart(frame, &drawn[other].0);
+        assert!(apart(index) < 4.0, "frame {index}: {}", apart(index));
+        let nearest = (0..9).min_by(|a, b| apart(*a).total_cmp(&apart(*b)));
+        assert_eq!(nearest, Some(index), "in order");
+    }
+}
+
+#[test]
+fn a_long_a_large_and_a_noisy_gif_become_videos_within_the_live_limits() {
+    /// Noise in eight colours: as many bytes as a GIF of this size may have.
+    fn noise(x: u32, y: u32, frame: u32) -> u8 {
+        pictures::noise(x, y, frame) & 0x92
+    }
+    fn late(x: u32, y: u32, frame: u32) -> u8 {
+        if frame < 5 { 9 } else { noise(x, y, frame) }
+    }
+    fn still(x: u32, y: u32, _: u32) -> u8 {
+        noise(x, y, 0)
+    }
+    type Draw = fn(u32, u32, u32) -> u8;
+    let films: [((u16, u16), u32, Draw, &str); 9] = [
+        (
+            (800, 450),
+            176,
+            pictures::ball,
+            "800x450, 176 frames, 8.8 s, ",
+        ),
+        (
+            (1373, 1373),
+            6,
+            pictures::ball,
+            "1372x1372, 6 frames, played 20 times, 6.0 s, ",
+        ),
+        // The most pixels a GIF may have: all new in every frame, only in the last ones, or never.
+        ((2000, 2000), 25, noise, ""),
+        ((2000, 2000), 25, late, ""),
+        ((2000, 2000), 25, still, ""),
+        ((2000, 2000), 2, noise, ""),
+        ((5000, 5000), 4, noise, ""),
+        ((300, 330), 999, noise, ""),
+        ((500, 500), 400, pictures::ball, "500x500, 400 frames, "),
+    ];
+    std::thread::scope(|scope| {
+        for (size, frames, draw, says) in films {
+            scope.spawn(move || {
+                let film = pictures::film(size, frames, 5, draw);
+                let (answer, video) = video_within_limits(TO_VIDEO, &film);
+                assert!(answer.text.starts_with(says), "{}", answer.text);
+                assert_eq!(video.frames.len() % frames as usize, 0);
+                assert!(video.millis >= 6_000);
+                // Noise comes out smaller, and still large enough to look at.
+                let (width, height) = video.size;
+                assert!(width.max(height) > 70, "{}", answer.text);
+            });
+        }
+    });
+}
+
+#[test]
+fn a_large_see_through_gif_becomes_a_smaller_video_within_the_live_limits() {
+    let film = pictures::see_through_film((2000, 2000), 25);
+    let line = format!("{TO_VIDEO} --resize 1500x1500 --background black --max-bytes 1MB");
+    let (answer, video) = video_within_limits(&line, &film);
+    assert!(answer.files[0].1.len() <= 1_000_000, "{}", answer.text);
+    let corner = video.frames[0].0[(2, 2)];
+    assert!(corner.0.iter().all(|level| *level < 12), "{corner:?}");
 }

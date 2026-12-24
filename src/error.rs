@@ -9,6 +9,16 @@ use dekopon_provider_sdk::{
 };
 use std::{fmt, io};
 
+/// Why there is nothing to make a video of.
+#[derive(Clone, Copy, Debug)]
+pub enum Motionless {
+    Picture,
+    /// `--grid` cuts pictures, not GIFs.
+    GifOfOneFrame,
+    /// An animated PNG or WebP.
+    FirstOnly,
+}
+
 #[derive(Debug)]
 pub enum RasterError {
     /// The broker refused to open, read, write or attach a file.
@@ -47,7 +57,13 @@ pub enum RasterError {
     SeeThrough {
         source: String,
     },
-    /// One GIF is too long to join another.
+    /// A video was asked of a picture that doesn't move, or of an animation raster reads only the
+    /// first picture of.
+    NoVideo {
+        source: String,
+        why: Motionless,
+    },
+    /// One GIF is too long to join another, or to become a video.
     GifTooLong {
         source: String,
         frames: u64,
@@ -125,13 +141,27 @@ impl fmt::Display for RasterError {
                 f,
                 "{source} has see-through parts and a JPEG has none. Say what goes behind it: --background white, or keep --format png"
             ),
+            Self::NoVideo { source, why } => match why {
+                Motionless::Picture => write!(
+                    f,
+                    "{source} doesn't move, so there is no video to make. Make a GIF of two or more pictures first: raster gif {source} chat-asset:<another>, or of one picture that holds nine frames: raster gif {source} --grid 3x3. Then: raster convert chat-asset:<that GIF> --format mp4"
+                ),
+                Motionless::GifOfOneFrame => write!(
+                    f,
+                    "{source} is a GIF of one frame, so there is no video to make. Add another picture to it first: raster gif {source} chat-asset:<another>. Then: raster convert chat-asset:<that GIF> --format mp4"
+                ),
+                Motionless::FirstOnly => write!(
+                    f,
+                    "{source} is an animation, and raster reads only its first picture, so there is no video to make. Ask for it as a GIF."
+                ),
+            },
             Self::GifTooLong {
                 source,
                 frames,
                 pixels,
             } => write!(
                 f,
-                "{source} has {frames} frames, {} pixels; raster gif reads up to {MAX_GIF_FRAMES} frames and {} pixels. raster convert {source} shows {STILL_FRAMES} of its frames",
+                "{source} has {frames} frames, {} pixels; raster makes a GIF or a video of up to {MAX_GIF_FRAMES} frames and {} pixels. raster convert {source} shows {STILL_FRAMES} of its frames",
                 millions(*pixels),
                 millions(MAX_GIF_PIXELS)
             ),
@@ -182,6 +212,7 @@ impl Failure for RasterError {
             Self::CropOutside { .. } => "crop-outside",
             Self::GridTooFine { .. } => "grid-too-fine",
             Self::SeeThrough { .. } => "see-through",
+            Self::NoVideo { .. } => "no-motion",
             Self::FileCount => "file-count",
             Self::CannotFit { .. } => "cannot-fit",
             Self::Encode(_) => "encode-failed",

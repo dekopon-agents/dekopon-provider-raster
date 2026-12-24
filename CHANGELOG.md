@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - `raster gif --grid 3x3` cuts one picture of nine frames into a GIF.
+- `raster convert --format mp4` makes a silent video of a GIF, for a chat that takes no GIF. The loop is repeated for at least six seconds.
 - The first page of help says what `raster` is for, what it can't read, and how to look at a GIF.
 
 ## [0.1.0] - 2026-12-23
