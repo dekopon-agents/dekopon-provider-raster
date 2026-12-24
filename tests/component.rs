@@ -263,6 +263,40 @@ fn five_phone_photos_make_a_gif_within_the_live_limits() {
 }
 
 #[test]
+fn a_sheet_of_frames_becomes_a_gif_within_the_live_limits() {
+    let sheet = pictures::png(&pictures::sheet((1254, 1254), (3, 3), 5));
+    let answer = run("gif chat-asset:1 --grid 3x3 --delay 120", &[&sheet]);
+    within_limits(&answer);
+    let says = ", 418x418 cells of 1254x1254, 1% trimmed\n";
+    assert!(answer.text.ends_with(says), "{}", answer.text);
+    let made = frames_of(&answer);
+    assert_eq!(made.len(), 9);
+    assert!(
+        made.iter()
+            .all(|(frame, delay)| *delay == 120 && frame.dimensions() == (410, 410))
+    );
+
+    // The largest picture an image service returns, in the most cells.
+    let largest = pictures::photo(3840, 2160, 1);
+    // As much as raster reads at once.
+    let huge = pictures::jpeg(&pictures::photo(8000, 6000, 1));
+    let largest = pictures::png(&largest);
+    std::thread::scope(|scope| {
+        for (files, count) in [
+            (vec![largest.as_slice()], 25),
+            (vec![huge.as_slice(); 2], 50),
+        ] {
+            scope.spawn(move || {
+                let names = ["chat-asset:1", "chat-asset:2"][..files.len()].join(" ");
+                let answer = run(&format!("gif {names} --grid 5x5"), &files);
+                within_limits(&answer);
+                assert_eq!(frames_of(&answer).len(), count);
+            });
+        }
+    });
+}
+
+#[test]
 fn a_long_gif_finishes_or_is_refused_with_what_to_type() {
     let film = |frames: u32| {
         let shades = (0..frames).map(|shade| ([(shade % 200) as u8, 9, 90], 5));

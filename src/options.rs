@@ -3,7 +3,7 @@ use crate::{MAX_OUTPUT_BYTES, encode::Format};
 use image::Rgb;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::{fmt, str::FromStr};
+use std::{fmt, num::NonZeroU32, str::FromStr};
 
 /// `WxH` in pixels: the size of a picture, or the box one has to fit within.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -127,6 +127,78 @@ impl FromStr for Crop {
             "write the size of the part, then its left and top edge, like 1500x900+8300+100"
                 .to_owned()
         })
+    }
+}
+
+/// `CxR`: how many equal cells a picture is cut into, columns by rows.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grid {
+    columns: NonZeroU32,
+    rows: NonZeroU32,
+}
+
+impl Grid {
+    pub(crate) fn cells(self) -> u64 {
+        u64::from(self.columns.get()) * u64::from(self.rows.get())
+    }
+
+    /// One cell of a picture of this size. What the division leaves over is in none.
+    pub(crate) fn cell(self, whole: Size) -> Size {
+        Size::new(whole.width / self.columns, whole.height / self.rows)
+    }
+
+    /// What is left of a cell after 1% is trimmed off each side: an image model often draws a thin
+    /// line between the cells, though it is asked for none.
+    pub(crate) fn trimmed(self, whole: Size) -> Size {
+        let (cell, trim) = (self.cell(whole), self.trim(whole));
+        Size::new(cell.width - 2 * trim.width, cell.height - 2 * trim.height)
+    }
+
+    fn trim(self, whole: Size) -> Size {
+        self.cell(whole).scaled(1, 100)
+    }
+
+    /// The trimmed cells, left to right and then down.
+    pub(crate) fn parts(self, whole: Size) -> impl Iterator<Item = Crop> {
+        let (part, trim) = (self.trimmed(whole), self.trim(whole));
+        let (columns, rows) = (self.columns.get(), self.rows.get());
+        // Each starts at its own share of the side, so what is left over doesn't add up.
+        let start = |index: u32, side: u32, count: NonZeroU32| {
+            let start = u64::from(index) * u64::from(side) / u64::from(count.get());
+            u32::try_from(start).unwrap_or(side)
+        };
+        (0..rows).flat_map(move |row| {
+            (0..columns).map(move |column| Crop {
+                width: part.width,
+                height: part.height,
+                x: start(column, whole.width, self.columns) + trim.width,
+                y: start(row, whole.height, self.rows) + trim.height,
+            })
+        })
+    }
+}
+
+impl fmt::Display for Grid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}x{}", self.columns, self.rows)
+    }
+}
+
+impl FromStr for Grid {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let grid = || {
+            let (columns, rows) = text.split_once('x')?;
+            Some(Self {
+                columns: NonZeroU32::new(number(columns)?)?,
+                rows: NonZeroU32::new(number(rows)?)?,
+            })
+        };
+        grid()
+            .filter(|grid| (2..=25).contains(&grid.cells()))
+            .ok_or_else(|| "write columns by rows, 2 to 25 cells together, like 3x3".to_owned())
     }
 }
 
