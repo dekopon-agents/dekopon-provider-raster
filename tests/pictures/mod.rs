@@ -185,3 +185,80 @@ pub fn ball(x: u32, y: u32, frame: u32) -> u8 {
     }
     (((x / 40 + y / 60) % 8) << 2) as u8 | (noise(x, y, 0) & 1)
 }
+
+/// The bars of `chart`: a name under each, and its value above.
+pub const BARS: [(&str, u32); 10] = [
+    ("North", 41),
+    ("South", 87),
+    ("East", 63),
+    ("West", 12),
+    ("Online", 95),
+    ("Retail", 38),
+    ("Export", 74),
+    ("Köln", 56),
+    ("R&amp;D", 29),
+    ("Other", 100),
+];
+
+/// A bar chart as an agent writes one, 800x450. `font` is what its labels ask for.
+pub fn chart(font: &str) -> String {
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"800\" height=\"450\" viewBox=\"0 0 800 450\" font-family=\"{font}\" font-size=\"14\" text-anchor=\"middle\">\n<rect width=\"800\" height=\"450\" fill=\"white\"/>\n"
+    );
+    for (index, (name, value)) in (0..).zip(BARS) {
+        let (middle, top) = (76 + index * 72, 410 - value * 3);
+        svg += &format!(
+            "<rect x=\"{}\" y=\"{top}\" width=\"48\" height=\"{}\" fill=\"#3366cc\"/>\n<text x=\"{middle}\" y=\"430\">{name}</text>\n<text x=\"{middle}\" y=\"{}\">{value}</text>\n",
+            middle - 24,
+            value * 3,
+            top - 6
+        );
+    }
+    svg + "</svg>\n"
+}
+
+/// Where `chart` draws the name and the value of a bar: a column of its own for each.
+pub fn labels(chart: &RgbImage, index: u32) -> [RgbImage; 2] {
+    let (left, top) = (40 + index * 72, 410 - BARS[index as usize].1 * 3);
+    [(415, 20), (top - 22, 20)]
+        .map(|(top, height)| image::imageops::crop_imm(chart, left, top, 72, height).to_image())
+}
+
+/// The columns of a label that have dark ink in them.
+pub fn inked(label: &RgbImage) -> Vec<u32> {
+    let dark = |x: &u32| (0..label.height()).any(|y| label.get_pixel(*x, y).0 < [100, 100, 100]);
+    (0..label.width()).filter(dark).collect()
+}
+
+/// Fails unless each bar has its height, and a name and a value nothing else has or covers.
+pub fn assert_every_label(chart: &RgbImage) {
+    let mut names = Vec::new();
+    for (index, (name, value)) in (0..).zip(BARS) {
+        let bar = |y: u32| *chart.get_pixel(76 + index * 72, y) == Rgb([0x33, 0x66, 0xCC]);
+        let height = (100..410).filter(|y| bar(*y)).count();
+        assert_eq!(height, value as usize * 3, "the bar of {name}");
+        let [under, above] = labels(chart, index);
+        for (label, letters) in [
+            (&under, name.replace("amp;", "")),
+            (&above, value.to_string()),
+        ] {
+            let ink = inked(label);
+            // Seven pixels a letter, in the middle of its column and clear of both sides.
+            let letters = letters.chars().count();
+            assert!(ink.len() >= letters * 2, "{name}: {ink:?}");
+            assert!(ink[0] > 5 && ink[ink.len() - 1] < 67, "{name}: {ink:?}");
+            let wide = ink[ink.len() - 1] - ink[0];
+            assert!(
+                (letters as u32 * 4..letters as u32 * 12).contains(&wide),
+                "{name}: {wide}"
+            );
+        }
+        names.extend([under, above]);
+    }
+    for (at, label) in names.iter().enumerate() {
+        assert!(
+            !names[..at].contains(label),
+            "label {at} looks like another"
+        );
+    }
+}

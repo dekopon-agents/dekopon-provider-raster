@@ -55,7 +55,7 @@ fn size_of(made: &Made) -> (u32, u32) {
 }
 
 #[test]
-fn help_opens_with_the_six_examples_and_they_all_run() {
+fn help_opens_with_the_seven_examples_and_they_all_run() {
     let help = printed("--help");
     assert!(
         help.starts_with("Make a copy small enough to look at:\n"),
@@ -64,10 +64,10 @@ fn help_opens_with_the_six_examples_and_they_all_run() {
     assert_eq!(printed(""), help);
     let examples: Vec<&str> = help
         .lines()
-        .take(12)
+        .take(15)
         .filter_map(|line| line.trim().strip_prefix("raster "))
         .collect();
-    assert_eq!(examples.len(), 6);
+    assert_eq!(examples.len(), 7);
     for example in examples {
         assert!(
             matches!(command(example), CommandRunOutcome::Proposed { .. }),
@@ -95,11 +95,12 @@ fn the_first_page_says_what_raster_is_for_and_stays_short() {
     assert!(help.len() < 1_500, "{} bytes", help.len());
     let page = help.split_whitespace().collect::<Vec<_>>().join(" ");
     for fact in [
-        "every word and colour stays, and you set the order and how long each one shows. Draws nothing new.",
-        "No HEIC: heic converts the photo. Reads no video: ask for screenshots of it.",
+        "every word and colour stays, and you set the order and timing. Draws only your SVG.",
+        "No HEIC: heic converts the photo. No video: ask for screenshots.",
+        "Draw a chart you wrote as an SVG: fs cat chart.svg | asset attach --type image/svg+xml raster convert chat-asset:3 --format png",
         "Don't open a GIF, a model can't: raster convert chat-asset:N gives a still of its frames.",
         "raster gif chat-asset:3 --grid 3x3 --delay 120",
-        "Make a video of a GIF, for a chat that takes no GIF: raster convert chat-asset:3 --format mp4",
+        "Make a video of a GIF, if the chat takes none: raster convert chat-asset:3 --format mp4",
     ] {
         assert!(page.contains(fact), "{fact}: {help}");
     }
@@ -140,6 +141,8 @@ fn a_wrong_word_is_answered_with_the_right_one() {
         (&format!("{photo} --resize 1600"), "like 1600x1600"),
         (&format!("{photo} --resize 50%"), "like 1600x1600"),
         (&format!("{photo} --resize 0x5"), "like 1600x1600"),
+        (&format!("{photo} --width 0"), "like 1600"),
+        (&format!("{photo} --width 50%"), "like 1600"),
         (&format!("{photo} --format gif"), "raster gif chat-asset:N"),
         (&format!("{photo} --format webp"), "write jpeg, png or mp4"),
         (&format!("{photo} --quality 0"), "1..=100"),
@@ -221,12 +224,14 @@ fn a_file_raster_cannot_read_says_what_to_do_instead() {
         avif.as_slice(),
         b"\0\0\0\x18ftypisom",
         b"\0\0\0\0ftyp",
-        b"<svg/>",
+        b"<!DOCTYPE html><html><svg/></html>",
+        b"<!-- <svg/>",
+        b"svg",
         b"",
     ] {
         let refused = refusal("convert chat-asset:1", &[bytes]);
         assert!(
-            refused.contains("not a JPEG, PNG, WebP or GIF"),
+            refused.contains("not a JPEG, PNG, WebP, GIF or SVG"),
             "{refused}"
         );
     }
@@ -720,7 +725,7 @@ fn vanishing() -> Vec<u8> {
 #[test]
 fn a_see_through_gif_is_treated_as_any_see_through_picture() {
     let film = vanishing();
-    let told = identify("chat-asset:1", film.clone()).expect("a GIF");
+    let (told, _) = identify("chat-asset:1", film.clone()).expect("a GIF");
     assert!(told.ends_with(", 2 frames, 1.0 s, see-through"), "{told}");
     assert_eq!(
         refusal("convert chat-asset:1 --format jpeg", &[&film]),
@@ -756,7 +761,7 @@ fn webp_is_read_and_an_animation_gives_its_first_picture_and_says_so() {
     image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
         .encode(&picture, 300, 200, image::ExtendedColorType::Rgb8)
         .expect("a WebP");
-    let told = identify("chat-asset:1", webp.clone()).expect("a WebP");
+    let (told, _) = identify("chat-asset:1", webp.clone()).expect("a WebP");
     assert!(told.starts_with("WebP, 300x200, "), "{told}");
     let made = raster("convert chat-asset:1", &[&webp]).expect("a PNG");
     let read = image::load_from_memory(&made.bytes).expect("a picture");
@@ -833,14 +838,14 @@ fn fewer_pixels_fit_with_16_bits_a_colour() {
 #[test]
 fn identify_tells_frames_and_see_through_parts() {
     let film = pictures::gif((50, 40), &[([9, 99, 9], 50), ([9, 9, 99], 0)]);
-    let film = identify("chat-asset:1", film).expect("a GIF");
+    let (film, _) = identify("chat-asset:1", film).expect("a GIF");
     assert!(film.starts_with("GIF, 50x40, "), "{film}");
     assert!(
         film.ends_with(" bytes, 2 frames, 0.6 s, not see-through"),
         "{film}"
     );
     let png = pictures::see_through_png(&pictures::half_red(40, 20));
-    let png = identify("chat-asset:1", png).expect("a PNG");
+    let (png, _) = identify("chat-asset:1", png).expect("a PNG");
     assert!(png.ends_with(", 1 frame, see-through"), "{png}");
 }
 
@@ -1077,4 +1082,292 @@ fn what_does_not_move_is_refused_with_the_command_that_makes_it_move() {
         refusal(TO_VIDEO, &[&long]),
         "chat-asset:1 has 101 frames, 101 million pixels; raster makes a GIF or a video of up to 1000 frames and 100 million pixels. raster convert chat-asset:1 shows 9 of its frames"
     );
+}
+
+/// An SVG of 200x100 around `inside`.
+fn svg(inside: &str) -> String {
+    format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='200' height='100'>\n{inside}\n</svg>"
+    )
+}
+
+fn drawn(line: &str, svg: &str) -> (RgbImage, Made) {
+    let made = raster(line, &[svg.as_bytes()]).expect("a picture");
+    let picture = image::load_from_memory(&made.bytes).expect("a picture");
+    (picture.into_rgb8(), made)
+}
+
+#[test]
+fn a_chart_becomes_a_png_with_every_label_in_whatever_font_it_names() {
+    let line = "convert chat-asset:1 --format png";
+    let (chart, made) = drawn(line, &pictures::chart("sans-serif"));
+    assert_eq!(
+        (made.content_type, chart.dimensions()),
+        ("image/png", (800, 450))
+    );
+    assert!(made.line.starts_with("800x450, PNG, "), "{}", made.line);
+    assert!(
+        made.skipped.is_empty() && !made.line.contains("see-through"),
+        "{made:?}"
+    );
+    pictures::assert_every_label(&chart);
+    for font in ["Arial", "Comic Sans MS, cursive", "serif", "monospace", ""] {
+        let (same, _) = drawn("convert chat-asset:1", &pictures::chart(font));
+        assert!(same == chart, "{font}");
+    }
+}
+
+#[test]
+fn an_svg_is_drawn_at_the_width_asked_for_and_not_enlarged() {
+    let chart = pictures::chart("Arial");
+    let (small, _) = drawn("convert chat-asset:1", &chart);
+    let (large, made) = drawn("convert chat-asset:1 --width 1600", &chart);
+    assert_eq!(large.dimensions(), (1600, 900));
+    assert!(made.line.starts_with("1600x900, PNG, "), "{}", made.line);
+    // An enlarged picture has soft edges; this bar goes from white to its colour within a pixel.
+    let edge: Vec<_> = (102..107).map(|x| *large.get_pixel(x, 800)).collect();
+    let (white, bar) = (Rgb([255; 3]), Rgb([0x33, 0x66, 0xCC]));
+    assert_eq!(edge, [white, white, bar, bar, bar]);
+    let (back, _) = drawn("convert chat-asset:1 --width 1600 --resize 800x800", &chart);
+    assert!(videos::apart(&back, &small) < 2.0);
+    let (part, _) = drawn(
+        "convert chat-asset:1 --width 1600 --crop 100x50+104+790",
+        &chart,
+    );
+    assert_eq!((part.dimensions(), *part.get_pixel(0, 0)), ((100, 50), bar));
+
+    let photo = pictures::png(&pictures::photo(300, 200, 1));
+    let film = pictures::gif((300, 200), &[([1, 2, 3], 5), ([4, 5, 6], 5)]);
+    for file in [photo, film] {
+        let refused = refusal("convert chat-asset:1 --width 150", &[&file]);
+        assert_eq!(
+            refused,
+            "--width is for an SVG, and chat-asset:1 is none. Make it smaller instead: raster convert chat-asset:1 --resize 150x100"
+        );
+        let (_, advice) = refused.split_once(": raster ").expect("advice");
+        assert_eq!(size_of(&raster(advice, &[&file]).expect("a copy")).0, 150);
+    }
+}
+
+#[test]
+fn a_mistake_in_an_svg_is_named_with_its_line_and_column() {
+    let says = |line: u32, column: u32, cause: &str| {
+        format!(
+            "chat-asset:1 is an SVG with a mistake at line {line}, column {column}: {cause}. Fix it there and attach it again."
+        )
+    };
+    let unclosed = "the root node was opened but never closed";
+    let latin = [b"<svg>\n<text>K".as_slice(), b"\xF6ln</text></svg>"].concat();
+    for (file, refused) in [
+        (
+            svg("<text>North</txt>").into_bytes(),
+            says(2, 12, "expected 'text' tag, not 'txt'"),
+        ),
+        (
+            svg("<text>R&D</text>").into_bytes(),
+            says(2, 8, "malformed entity reference"),
+        ),
+        (
+            svg("<g>").into_bytes(),
+            says(3, 1, "expected 'g' tag, not 'svg'"),
+        ),
+        (b"<svg>\n<g>\n</g>\n".to_vec(), says(3, 5, unclosed)),
+        (
+            b"<svg>\n<rect wid".to_vec(),
+            says(2, 10, "unexpected end of stream"),
+        ),
+        (latin, says(2, 8, "a letter that is not UTF-8")),
+        (
+            b"<!-- none -->\n<svg width='0' height='5'/>".to_vec(),
+            says(2, 1, "SVG has an invalid size"),
+        ),
+    ] {
+        for verb in ["convert", "gif"] {
+            assert_eq!(refusal(&format!("{verb} chat-asset:1"), &[&file]), refused);
+        }
+        let refusal = identify("chat-asset:1", file).expect_err("a refusal");
+        assert_eq!(refusal.to_string(), refused);
+    }
+}
+
+#[test]
+fn an_svg_that_asks_for_too_many_pixels_is_refused_with_a_width_that_works() {
+    let refused = |size: &str, millions: &str, width: u32| {
+        format!(
+            "chat-asset:1 is an SVG that would be {size}, {millions} million pixels, and raster draws up to 50 million. Draw it smaller: raster convert chat-asset:1 --width {width}"
+        )
+    };
+    for (width, height, line, says) in [
+        (
+            "100000",
+            "50000",
+            "convert chat-asset:1",
+            refused("100000x50000", "5000", 2000),
+        ),
+        (
+            "100000",
+            "50000",
+            "gif chat-asset:1",
+            refused("100000x50000", "5000", 2000),
+        ),
+        (
+            "20",
+            "9000000",
+            "convert chat-asset:1",
+            refused("20x9000000", "180", 1),
+        ),
+        (
+            "1e30",
+            "1e30",
+            "convert chat-asset:1",
+            refused("4294967295x4294967295", "18446744065120", 2000),
+        ),
+        (
+            "800",
+            "450",
+            "convert chat-asset:1 --width 20000",
+            refused("20000x11250", "225", 2000),
+        ),
+        (
+            "1",
+            "1",
+            "convert chat-asset:1 --width 4294967295",
+            refused("4294967295x4294967295", "18446744065120", 2000),
+        ),
+    ] {
+        let file =
+            format!("<svg width='{width}' height='{height}'><rect width='9' height='9'/></svg>");
+        let refusal = refusal(line, &[file.as_bytes()]);
+        assert_eq!(refusal, says);
+        let (_, advice) = refusal.split_once("smaller: raster ").expect("advice");
+        assert!(raster(advice, &[file.as_bytes()]).is_ok(), "{advice}");
+    }
+}
+
+#[test]
+fn what_an_svg_links_to_outside_itself_is_left_out_and_named() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let red = pictures::png(&RgbImage::from_pixel(40, 40, Rgb([250, 0, 0])));
+    let file = folder.path().join("red.png");
+    std::fs::write(&file, &red).expect("a file");
+    let file = file.to_str().expect("a path");
+    let bar = "<rect width='50' height='50' fill='blue'/>";
+    let (plain, made) = drawn("convert chat-asset:1", &svg(bar));
+    assert!(made.skipped.is_empty(), "{:?}", made.skipped);
+    for (inside, named) in [
+        (
+            format!("<image href='{file}' width='90' height='90'/>"),
+            file,
+        ),
+        (
+            "<image xlink:href='https://example.com/a.png' width='90' height='90'/>".into(),
+            "https://example.com/a.png",
+        ),
+        ("<use href='icons.svg#sun'/>".into(), "icons.svg#sun"),
+        (
+            "<style>@import url( 'https://example.com/css?family=A' );</style>".into(),
+            "https://example.com/css?family=A",
+        ),
+        (
+            "<style><![CDATA[ @import \"a.css\"; ]]></style>".into(),
+            "a.css",
+        ),
+        (
+            "<style>@font-face { font-family: A; src: url(a.woff2) }</style>".into(),
+            "a.woff2",
+        ),
+        ("<g style='mask: url(\"b.svg#m\")'/>".into(), "b.svg#m"),
+    ] {
+        let (picture, made) = drawn("convert chat-asset:1", &svg(&format!("{bar}{inside}")));
+        assert!(picture == plain, "{inside} changed the picture");
+        let says = format!(
+            "chat-asset:1 is drawn without what it links to, because raster opens nothing outside an SVG: {named}. A picture shows if it is inside the SVG, as a data: link"
+        );
+        assert_eq!(made.skipped, [says]);
+        let says = ", without what the SVG links to outside itself";
+        assert!(made.line.ends_with(says), "{}", made.line);
+    }
+    let many: String = (1..=5)
+        .chain(1..=5)
+        .map(|number| format!("<image href='{number}{}.png'/>", "é".repeat(90)))
+        .collect();
+    let (_, made) = drawn("gif chat-asset:1", &svg(&many));
+    let short = |number: u32| format!("{number}{}...", "é".repeat(79));
+    let named = format!(": {}, {}, {} and 2 more. A", short(1), short(2), short(3));
+    assert!(made.skipped[0].contains(&named), "{:?}", made.skipped);
+    let says = ", without what the SVG links to outside itself";
+    assert!(made.line.ends_with(says), "{}", made.line);
+}
+
+#[test]
+fn what_an_svg_has_inside_is_drawn_and_not_named() {
+    let red = pictures::png(&RgbImage::from_pixel(40, 40, Rgb([250, 0, 0])));
+    let red: String = red.iter().map(|byte| format!("%{byte:02X}")).collect();
+    let inside = format!(
+        "<defs><rect id='r' width='50' height='50'/><linearGradient id='g'><stop stop-color='lime'/></linearGradient></defs><a href='https://example.com'><use href='#r' fill='url(#g)'/></a><image x='100' width='40' height='40' href='data:image/png,{red}'/>"
+    );
+    let (picture, made) = drawn("convert chat-asset:1 --background black", &svg(&inside));
+    let seen = [(25, 25), (120, 20), (80, 80)].map(|(x, y)| picture.get_pixel(x, y).0);
+    assert_eq!(seen, [[0, 255, 0], [250, 0, 0], [0, 0, 0]]);
+    assert!(made.skipped.is_empty(), "{:?}", made.skipped);
+}
+
+#[test]
+fn an_svg_is_a_see_through_picture_like_any_other() {
+    let half = svg("<rect width='100' height='100' fill='red' fill-opacity='.5'/>");
+    let made = raster("convert chat-asset:1", &[half.as_bytes()]).expect("a PNG");
+    let says = ", see-through: --background white puts white behind it";
+    assert!(made.line.ends_with(says), "{}", made.line);
+    let picture = image::load_from_memory(&made.bytes)
+        .expect("a picture")
+        .into_rgba8();
+    assert_eq!(picture.get_pixel(50, 50).0, [255, 0, 0, 128]);
+    assert_eq!(picture.get_pixel(150, 50).0[3], 0);
+    let (white, made) = drawn("convert chat-asset:1 --background white", &half);
+    assert_eq!(white.get_pixel(150, 50).0, [255; 3]);
+    assert!(!made.line.contains("see-through"), "{}", made.line);
+    let refused = refusal("convert chat-asset:1 --format jpeg", &[half.as_bytes()]);
+    assert!(refused.contains("--background white"), "{refused}");
+    let refused = refusal(TO_VIDEO, &[half.as_bytes()]);
+    assert!(
+        refused.starts_with("chat-asset:1 doesn't move"),
+        "{refused}"
+    );
+    let (line, skipped) = identify("chat-asset:1", half.into_bytes()).expect("an SVG");
+    assert!(line.starts_with("SVG, 200x100, "), "{line}");
+    assert!(line.ends_with(" bytes, 1 frame, see-through"), "{line}");
+    assert!(skipped.is_empty());
+}
+
+#[test]
+fn an_svg_joins_a_gif() {
+    let chart = pictures::chart("Arial");
+    let photo = pictures::png(&pictures::photo(800, 450, 1));
+    let line = "gif chat-asset:1 chat-asset:2";
+    let made = raster(line, &[chart.as_bytes(), &photo]).expect("a GIF");
+    let frames = played(&made);
+    assert_eq!(frames.len(), 2);
+    let (still, _) = drawn("convert chat-asset:1", &chart);
+    assert!(videos::apart(&frames[0].0, &still) < 3.0);
+}
+
+#[test]
+fn an_svg_is_known_by_its_first_element() {
+    for start in [
+        "\u{FEFF}<svg",
+        "\n <svg",
+        "<?xml version='1.0'?><svg",
+        "<?xml version='1.0'?>\n<!-- a <chart> -->\n<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' 'http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd'>\n<svg",
+        "<!DOCTYPE svg [<!ENTITY blue '#00f'>]><svg fill='&blue;'",
+    ] {
+        let file = format!("{start} width='20' height='10'><rect width='20' height='10'/></svg>");
+        assert_eq!(
+            drawn("convert chat-asset:1", &file).0.dimensions(),
+            (20, 10),
+            "{start}"
+        );
+    }
+    let prefixed = "<s:svg xmlns:s='http://www.w3.org/2000/svg' width='20' height='10'><s:rect width='20' height='10' fill='red'/></s:svg>";
+    let (picture, _) = drawn("convert chat-asset:1", prefixed);
+    assert_eq!(picture.get_pixel(10, 5).0, [255, 0, 0]);
 }

@@ -7,20 +7,24 @@ mod error;
 mod mp4;
 mod options;
 mod sheet;
+mod svg;
 mod video;
 
 pub use error::{Motionless, RasterError};
 
 use clap::{Args, Parser, Subcommand};
-use decode::{Film, Header, Motion, see_through, see_through_film, shown_for, without_idle_alpha};
+use decode::{
+    Codec, Film, Header, Motion, Stored, see_through, see_through_film, shown_for,
+    without_idle_alpha,
+};
 use dekopon_provider_sdk::provider::{Assets, Capability, Proposal, Provider, Stdout, Usage};
 use dekopon_provider_sdk::{EffectKind, Reuse, RiskLevel};
 use encode::{Fitted, Format, Frame, Held, flattened, resized};
-use image::{DynamicImage, ImageFormat};
+use image::DynamicImage;
 use options::{Colour, Crop, Grid, Size, Target, limit, round_weight, weight};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::io::Write;
+use std::{io::Write, num::NonZeroU32};
 use video::{Shot, Video, even};
 
 /// The gateway's limit for documents, which pictures share.
@@ -48,6 +52,8 @@ const LARGEST_GIF: Size = Size::new(2000, 2000);
 const STILL_FRAMES: u64 = 9;
 /// A cell of a grid with a shorter side shows nothing worth a frame.
 const SMALLEST_CELL: u32 = 16;
+/// The answer says it too: a repeated command is answered with the earlier line, without its stderr.
+const WITHOUT_LINKS: &str = "without what the SVG links to outside itself";
 const NO_QUALITY: &str = "--quality did nothing: it is for --format jpeg";
 const DEFAULT_QUALITY: u8 = 88;
 const DEFAULT_DELAY_MS: u32 = 700;
@@ -55,15 +61,18 @@ const DEFAULT_DELAY_MS: u32 = 700;
 const EXAMPLES: &str = "\
 Make a copy small enough to look at:
   raster convert chat-asset:3 --resize 1600x1600
-Cut out a part that was too small to read:
+Cut out a part too small to read:
   raster convert chat-asset:3 --crop 1500x900+8300+100
-Make one small enough to send on:
+Make one small enough to send:
   raster convert chat-asset:3 --format jpeg --max-bytes 1MB
+Draw a chart you wrote as an SVG:
+  fs cat chart.svg | asset attach --type image/svg+xml
+  raster convert chat-asset:3 --format png
 Make a looping GIF:
-  raster gif chat-asset:3 chat-asset:4 chat-asset:5 --delay 900 --max-bytes 5MB
-Make one of a picture that holds nine frames:
+  raster gif chat-asset:3 chat-asset:4 --delay 900
+Make one of nine frames in one picture:
   raster gif chat-asset:3 --grid 3x3 --delay 120
-Make a video of a GIF, for a chat that takes no GIF:
+Make a video of a GIF, if the chat takes none:
   raster convert chat-asset:3 --format mp4";
 
 #[derive(Parser)]
@@ -71,7 +80,7 @@ Make a video of a GIF, for a chat that takes no GIF:
     name = "raster",
     version,
     before_help = EXAMPLES,
-    about = "Shrink, crop and convert pictures, and join them into GIFs, exactly: every word and colour stays, and you set the order and how long each one shows. Draws nothing new. Reads JPEG, PNG, WebP and GIF, up to 100 MiB and 50 million pixels. No HEIC: heic converts the photo. Reads no video: ask for screenshots of it. Attaches a new picture of at most 8 MiB and sends nothing: use asset send for that. Free, and takes seconds. Don't open a GIF, a model can't: raster convert chat-asset:N gives a still of its frames.",
+    about = "Shrink, crop and convert pictures, and join them into GIFs, exactly: every word and colour stays, and you set the order and timing. Draws only your SVG. Reads JPEG, PNG, WebP, GIF and SVG, up to 100 MiB and 50 million pixels. No HEIC: heic converts the photo. No video: ask for screenshots. Attaches the result, at most 8 MiB; asset send sends it. Free and quick. Don't open a GIF, a model can't: raster convert chat-asset:N gives a still of its frames.",
     arg_required_else_help = true
 )]
 pub struct RasterArgs {
@@ -81,16 +90,16 @@ pub struct RasterArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Say what a picture is: format, size, bytes, frames, see-through or not
+    /// Say its format, size, bytes, frames and if it is see-through
     #[command(before_help = "raster identify chat-asset:3")]
     Identify(IdentifyInput),
-    /// Make a smaller, cropped or converted copy, or a still or MP4 of a GIF
+    /// Shrink, crop or convert it; draw an SVG; a still or MP4 of a GIF
     #[command(
         before_help = "raster convert chat-asset:3 --resize 1600x1600",
-        after_help = "Crops first, then resizes. The result always fits 8 MiB and --max-bytes: a JPEG's quality goes down to 70, then the size, and the answer says so. A GIF gives up to nine of its frames in one picture, left to right; --crop then cuts each frame. --format mp4 makes a silent video of a GIF instead, all its frames at their own speed, again and again for at least six seconds, for a chat that takes no GIF: raster convert chat-asset:<the GIF> --format mp4. It has even sides of at most 2000 pixels, and white where the GIF is see-through, unless --background says otherwise. To fit, its quality goes down first, then its size."
+        after_help = "Crops first, then resizes. The result always fits 8 MiB and --max-bytes: a JPEG's quality goes down to 70, then the size, and the answer says so. An SVG is drawn at its own size or at --width, which --resize can only shrink. Every label comes out in one built-in font, as wide as Arial, without bold, emoji or Chinese; what the SVG links to outside itself is left out, and stderr names it. A GIF gives up to nine of its frames in one picture, left to right; --crop then cuts each frame. --format mp4 makes a silent video of a GIF instead, all its frames at their own speed, again and again for at least six seconds, for a chat that takes no GIF: raster convert chat-asset:<the GIF> --format mp4. It has even sides of at most 2000 pixels, and white where the GIF is see-through, unless --background says otherwise. To fit, its quality goes down first, then its size."
     )]
     Convert(ConvertInput),
-    /// Make a looping GIF of one to five pictures or GIFs, in order
+    /// Make a GIF of one to five pictures or GIFs, in order
     #[command(
         before_help = "raster gif chat-asset:3 chat-asset:4 chat-asset:5 --delay 900 --max-bytes 5MB",
         after_help = "At most 2000 pixels on the longer side, and smaller when hundreds of frames are too much work; white where a picture doesn't fill it. A GIF adds its own frames at its own speed, so add a sixth picture with a second command: raster gif chat-asset:<the GIF> chat-asset:8. Give that GIF's size as --resize to make the new picture as large as the others. Together they may have 1000 frames and 100 million pixels. To give each picture its own time, start with one and add the next to that GIF: raster gif chat-asset:3 --delay 500, then raster gif chat-asset:<that GIF> chat-asset:4 --delay 3000. --grid 3x3 cuts one picture of nine frames into them, and 1% off each side of a cell, where a line may be. To see what a GIF shows: raster convert chat-asset:<the GIF>"
@@ -120,6 +129,10 @@ pub struct ConvertInput {
     #[arg(long, value_name = "WxH")]
     #[serde(skip_serializing_if = "Option::is_none")]
     resize: Option<Size>,
+    /// Draw an SVG this many pixels wide [default: its own size]
+    #[arg(long, value_name = "PIXELS", value_parser = options::width)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    width: Option<NonZeroU32>,
     /// jpeg or png, or mp4 for a GIF [default: jpeg for a JPEG or a GIF's opaque frames, else png]
     #[arg(long, value_name = "jpeg|png|mp4", value_parser = options::target)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -212,7 +225,10 @@ impl Capability for Identify {
 
     fn run(input: IdentifyInput, assets: Assets, out: &mut Stdout) -> Result<(), RasterError> {
         let bytes = assets::read(&assets, &input.source)?;
-        answer(out, &identify(&input.source, bytes)?)
+        let (line, skipped) = identify(&input.source, bytes)?;
+        answer(out, &line)?;
+        tell(&skipped);
+        Ok(())
     }
 }
 
@@ -222,7 +238,7 @@ pub struct Convert;
 impl Capability for Convert {
     type Provider = RasterProvider;
     const NAME: &'static str = "convert";
-    const DESCRIPTION: &'static str = "Attach a smaller, cropped or converted copy of a picture, or a still or an MP4 video of a GIF, at most 8 MiB";
+    const DESCRIPTION: &'static str = "Attach a smaller, cropped or converted copy of a picture, a PNG of an SVG, or a still or an MP4 video of a GIF, at most 8 MiB";
     const EFFECT: EffectKind = EffectKind::LocalWrite;
     const RISK: RiskLevel = RiskLevel::Low;
     const REUSE: Reuse = Reuse::Derived;
@@ -232,9 +248,7 @@ impl Capability for Convert {
 
     fn run(input: ConvertInput, assets: Assets, out: &mut Stdout) -> Result<(), RasterError> {
         let bytes = assets::read(&assets, &input.source)?;
-        let made = convert(&input, bytes)?;
-        assets::attach(&assets, made.content_type, &made.bytes)?;
-        answer(out, &made.line)
+        convert(&input, bytes)?.hand_over(&assets, out)
     }
 }
 
@@ -254,14 +268,30 @@ impl Capability for Gif {
     type Error = RasterError;
 
     fn run(input: GifInput, assets: Assets, out: &mut Stdout) -> Result<(), RasterError> {
-        let made = gif(&input, |source| assets::read(&assets, source))?;
-        assets::attach(&assets, made.content_type, &made.bytes)?;
-        answer(out, &made.line)
+        gif(&input, |source| assets::read(&assets, source))?.hand_over(&assets, out)
     }
 }
 
 fn answer(out: &mut impl Write, line: &str) -> Result<(), RasterError> {
     writeln!(out, "{line}").map_err(RasterError::OutputClosed)
+}
+
+/// Says on stderr what a picture had to do without.
+fn tell(skipped: &[String]) {
+    for line in skipped {
+        write_stderr(&format!("{line}\n"));
+    }
+}
+
+/// The SDK writes there only for a command that fails, and `std` has no stderr in a component.
+#[cfg(target_arch = "wasm32")]
+fn write_stderr(text: &str) {
+    dekopon_provider_sdk::export_bindings::dekopon::stdio::streams::write_stderr(text);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_stderr(text: &str) {
+    eprint!("{text}");
 }
 
 /// A new file, and the line that says what was done to make it.
@@ -270,15 +300,35 @@ struct Made {
     bytes: Vec<u8>,
     content_type: &'static str,
     line: String,
+    /// A line for each SVG that links to something outside it.
+    skipped: Vec<String>,
 }
 
-fn identify(source: &str, bytes: Vec<u8>) -> Result<String, RasterError> {
-    let header = Header::read(source, &bytes)?;
-    let format = match header.format {
-        ImageFormat::Jpeg => "JPEG",
-        ImageFormat::Png => "PNG",
-        ImageFormat::WebP => "WebP",
-        _ => "GIF",
+impl Made {
+    fn hand_over(self, assets: &Assets, out: &mut Stdout) -> Result<(), RasterError> {
+        assets::attach(assets, self.content_type, &self.bytes)?;
+        answer(out, &self.line)?;
+        tell(&self.skipped);
+        Ok(())
+    }
+}
+
+fn skipped(source: &str, header: &Header) -> Option<String> {
+    match &header.stored {
+        Stored::Svg(drawing) => drawing.skipped(source),
+        Stored::Coded(_) | Stored::Gif => None,
+    }
+}
+
+/// The answer, and what an SVG had to do without.
+fn identify(source: &str, bytes: Vec<u8>) -> Result<(String, Vec<String>), RasterError> {
+    let header = Header::read(source, &bytes, None)?;
+    let format = match header.stored {
+        Stored::Coded(Codec::Jpeg) => "JPEG",
+        Stored::Coded(Codec::Png) => "PNG",
+        Stored::Coded(Codec::WebP) => "WebP",
+        Stored::Gif => "GIF",
+        Stored::Svg(_) => "SVG",
     };
     let frames = match header.motion {
         Motion::Still => "1 frame".to_owned(),
@@ -287,8 +337,8 @@ fn identify(source: &str, bytes: Vec<u8>) -> Result<String, RasterError> {
     };
     let weight = weight(bytes.len());
     // A JPEG can't be see-through, and reading its pixels is most of the cost.
-    let see_through = match (header.format, header.motion) {
-        (ImageFormat::Jpeg, _) => false,
+    let see_through = match (&header.stored, header.motion) {
+        (Stored::Coded(Codec::Jpeg), _) => false,
         (_, Motion::Gif { .. }) => see_through_film(source, &header, bytes)?,
         _ => see_through(&decode::picture(source, &header, bytes)?),
     };
@@ -299,15 +349,16 @@ fn identify(source: &str, bytes: Vec<u8>) -> Result<String, RasterError> {
     } else {
         "not see-through".to_owned()
     };
-    Ok(format!(
+    let line = format!(
         "{format}, {}, {weight}, {frames}, {see_through}",
         header.size
-    ))
+    );
+    Ok((line, skipped(source, &header).into_iter().collect()))
 }
 
 fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
     let source = input.source.as_str();
-    let header = Header::read(source, &bytes)?;
+    let header = Header::read(source, &bytes, input.width)?;
     let asked = match input.format {
         Some(Target::Mp4) => return film(input, &header, bytes),
         Some(Target::Jpeg) => Some(Format::Jpeg),
@@ -328,7 +379,7 @@ fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
         if header.motion == Motion::FirstOnly {
             notes.push("the first picture of an animation".to_owned());
         }
-        let usual = if header.format == ImageFormat::Jpeg {
+        let usual = if matches!(header.stored, Stored::Coded(Codec::Jpeg)) {
             Format::Jpeg
         } else {
             Format::Png
@@ -347,6 +398,10 @@ fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
                 return Err(RasterError::SeeThrough {
                     source: source.to_owned(),
                 });
+            }
+            // People open a chart on a dark page too, and then its black labels are gone.
+            None if matches!(header.stored, Stored::Svg(_)) => {
+                notes.push("see-through: --background white puts white behind it".to_owned());
             }
             None => {}
         }
@@ -377,6 +432,10 @@ fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
     if format == Format::Png && input.quality.is_some() {
         notes.push(NO_QUALITY.to_owned());
     }
+    let skipped: Vec<String> = skipped(source, &header).into_iter().collect();
+    if !skipped.is_empty() {
+        notes.push(WITHOUT_LINKS.to_owned());
+    }
     let name = match format {
         Format::Jpeg => "JPEG",
         Format::Png => "PNG",
@@ -386,16 +445,17 @@ fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
         bytes,
         content_type: format.content_type(),
         line: notes.join(", "),
+        skipped,
     })
 }
 
 /// A GIF as a silent video, its loop repeated because a chat plays a video once.
 fn film(input: &ConvertInput, header: &Header, bytes: Vec<u8>) -> Result<Made, RasterError> {
     let source = input.source.as_str();
-    let why = match (header.motion, header.format) {
+    let why = match (header.motion, &header.stored) {
         (Motion::Gif { .. }, _) => None,
         (Motion::FirstOnly, _) => Some(Motionless::FirstOnly),
-        (Motion::Still, ImageFormat::Gif) => Some(Motionless::GifOfOneFrame),
+        (Motion::Still, Stored::Gif) => Some(Motionless::GifOfOneFrame),
         (Motion::Still, _) => Some(Motionless::Picture),
     };
     if let Some(why) = why {
@@ -474,6 +534,7 @@ fn film(input: &ConvertInput, header: &Header, bytes: Vec<u8>) -> Result<Made, R
         bytes,
         content_type: "video/mp4",
         line: notes.join(", "),
+        skipped: Vec::new(),
     })
 }
 
@@ -553,7 +614,7 @@ fn gif(
     let mut fuel = GIF_FUEL;
     for (source, header) in input.sources.iter().zip(&headers) {
         let bytes = read(source)?;
-        if header.format == ImageFormat::Gif {
+        if matches!(header.stored, Stored::Gif) {
             fuel -= header.pixels() * FILM_READ_FUEL;
             let mut film = Film::open(source, bytes)?;
             while let Some(stored) = film.advance()? {
@@ -619,10 +680,18 @@ fn gif(
             line += &format!(", only the first picture of {source}, an animation");
         }
     }
+    let files = input.sources.iter().zip(&headers);
+    let skipped: Vec<String> = files
+        .filter_map(|(source, header)| skipped(source, header))
+        .collect();
+    if !skipped.is_empty() {
+        line += &format!(", {WITHOUT_LINKS}");
+    }
     Ok(Made {
         bytes,
         content_type: "image/gif",
         line,
+        skipped,
     })
 }
 
@@ -648,7 +717,7 @@ fn headers(
 ) -> Result<Vec<Header>, RasterError> {
     let mut headers = Vec::new();
     for source in &input.sources {
-        headers.push(Header::read(source, &read(source)?)?);
+        headers.push(Header::read(source, &read(source)?, None)?);
     }
     let files = || input.sources.iter().zip(&headers);
     let longest = files().max_by_key(|(_, header)| header.frames());

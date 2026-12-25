@@ -2,6 +2,7 @@
 use crate::{
     MAX_GIF_FRAMES, MAX_GIF_PIXELS, MAX_PIXELS, RasterError,
     options::{Crop, Grid, Size},
+    svg::{self, Drawing},
 };
 use gif::{ColorOutput, DecodeOptions, DisposalMethod, MemoryLimit};
 use image::{
@@ -12,10 +13,26 @@ use image::{
 use std::{
     fmt,
     io::{BufRead, Cursor, Seek},
-    num::NonZeroU64,
+    num::{NonZeroU32, NonZeroU64},
 };
 
-/// How a picture is stored. A GIF of one frame is a still like the others.
+/// What a file is, by what is in it.
+#[derive(Debug)]
+pub(crate) enum Stored {
+    Coded(Codec),
+    Gif,
+    Svg(Box<Drawing>),
+}
+
+/// The formats that are read as pixels in one go.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Codec {
+    Jpeg,
+    Png,
+    WebP,
+}
+
+/// Whether a picture moves. A GIF of one frame is a still like the others.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Motion {
     Still,
@@ -33,8 +50,8 @@ const MOST_PLAYED: u64 = 1_000_000_000;
 /// What a file says about itself, before its pixels are read.
 #[derive(Debug)]
 pub(crate) struct Header {
-    pub(crate) format: ImageFormat,
-    /// As people see it, with the photo's turn applied.
+    pub(crate) stored: Stored,
+    /// As people see it, with the photo's turn applied. An SVG is drawn at this size.
     pub(crate) size: Size,
     pub(crate) motion: Motion,
 }
@@ -53,7 +70,7 @@ impl Header {
 
     /// The grid that cuts it: none for a GIF, which has its frames already.
     pub(crate) fn grid(&self, asked: Option<Grid>) -> Option<Grid> {
-        asked.filter(|_| self.format != ImageFormat::Gif)
+        asked.filter(|_| !matches!(self.stored, Stored::Gif))
     }
 
     /// Whether `raster gif` takes it, with nothing else beside it.
@@ -67,49 +84,83 @@ impl Header {
         self.frames().min(most).max(1)
     }
 
-    pub(crate) fn read(source: &str, bytes: &[u8]) -> Result<Self, RasterError> {
-        let format = format(source, bytes)?;
-        let (size, motion) = if format == ImageFormat::Gif {
-            let mut options = DecodeOptions::new();
-            options.skip_frame_decoding(true);
-            let mut decoder = options.read_info(bytes).map_err(damaged(source))?;
-            let size = Size::new(decoder.width().into(), decoder.height().into());
-            fits(source, size, 1)?;
-            let (mut frames, mut centis) = (0, 0);
-            while let Some(frame) = decoder.next_frame_info().map_err(damaged(source))? {
-                frames += 1;
-                centis += u64::from(shown_for(frame.delay));
-            }
-            match frames {
-                0 => return Err(damaged(source)("it has no frames")),
-                1 => (size, Motion::Still),
-                _ => (size, Motion::Gif { frames, centis }),
-            }
-        } else {
-            let (mut decoder, motion) = decoder(source, format, Cursor::new(bytes))?;
-            let turn = decoder.orientation().map_err(damaged(source))?;
-            let (width, height) = decoder.dimensions();
-            let sideways = matches!(
-                turn,
-                Orientation::Rotate90
-                    | Orientation::Rotate270
-                    | Orientation::Rotate90FlipH
-                    | Orientation::Rotate270FlipH
-            );
-            let size = if sideways {
-                Size::new(height, width)
-            } else {
-                Size::new(width, height)
-            };
-            fits(source, size, decoder.color_type().bytes_per_pixel())?;
-            (size, motion)
+    /// `width` is for an SVG, which has pixels only once it is drawn.
+    pub(crate) fn read(
+        source: &str,
+        bytes: &[u8],
+        width: Option<NonZeroU32>,
+    ) -> Result<Self, RasterError> {
+        let stored = stored(source, bytes)?;
+        let (size, motion) = match &stored {
+            Stored::Svg(drawing) => (drawn_size(source, drawing, width)?, Motion::Still),
+            Stored::Gif => film_size(source, bytes)?,
+            Stored::Coded(codec) => coded_size(source, *codec, bytes)?,
         };
+        if let Some(width) = width.filter(|_| !matches!(stored, Stored::Svg(_))) {
+            return Err(RasterError::WidthOfPixels {
+                source: source.to_owned(),
+                bounds: size.scaled(width.get(), size.width),
+            });
+        }
         Ok(Self {
-            format,
+            stored,
             size,
             motion,
         })
     }
+}
+
+fn drawn_size(
+    source: &str,
+    drawing: &Drawing,
+    width: Option<NonZeroU32>,
+) -> Result<Size, RasterError> {
+    let size = drawing.size(width);
+    if size.pixels() > MAX_PIXELS {
+        return Err(RasterError::DrawnTooLarge {
+            source: source.to_owned(),
+            size,
+        });
+    }
+    Ok(size)
+}
+
+fn film_size(source: &str, bytes: &[u8]) -> Result<(Size, Motion), RasterError> {
+    let mut options = DecodeOptions::new();
+    options.skip_frame_decoding(true);
+    let mut decoder = options.read_info(bytes).map_err(damaged(source))?;
+    let size = Size::new(decoder.width().into(), decoder.height().into());
+    fits(source, size, 1)?;
+    let (mut frames, mut centis) = (0, 0);
+    while let Some(frame) = decoder.next_frame_info().map_err(damaged(source))? {
+        frames += 1;
+        centis += u64::from(shown_for(frame.delay));
+    }
+    match frames {
+        0 => Err(damaged(source)("it has no frames")),
+        1 => Ok((size, Motion::Still)),
+        _ => Ok((size, Motion::Gif { frames, centis })),
+    }
+}
+
+fn coded_size(source: &str, codec: Codec, bytes: &[u8]) -> Result<(Size, Motion), RasterError> {
+    let (mut decoder, motion) = decoder(source, codec, Cursor::new(bytes))?;
+    let turn = decoder.orientation().map_err(damaged(source))?;
+    let (width, height) = decoder.dimensions();
+    let sideways = matches!(
+        turn,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    );
+    let size = if sideways {
+        Size::new(height, width)
+    } else {
+        Size::new(width, height)
+    };
+    fits(source, size, decoder.color_type().bytes_per_pixel())?;
+    Ok((size, motion))
 }
 
 /// Browsers show a frame with next to no delay for a tenth of a second.
@@ -124,12 +175,16 @@ fn damaged<E: fmt::Display>(source: &str) -> impl Fn(E) -> RasterError {
     }
 }
 
-fn format(source: &str, bytes: &[u8]) -> Result<ImageFormat, RasterError> {
+fn stored(source: &str, bytes: &[u8]) -> Result<Stored, RasterError> {
+    if svg::is_svg(bytes) {
+        return Ok(Stored::Svg(Box::new(Drawing::read(source, bytes)?)));
+    }
     let source = source.to_owned();
     match image::guess_format(bytes) {
-        Ok(
-            format @ (ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP | ImageFormat::Gif),
-        ) => Ok(format),
+        Ok(ImageFormat::Jpeg) => Ok(Stored::Coded(Codec::Jpeg)),
+        Ok(ImageFormat::Png) => Ok(Stored::Coded(Codec::Png)),
+        Ok(ImageFormat::WebP) => Ok(Stored::Coded(Codec::WebP)),
+        Ok(ImageFormat::Gif) => Ok(Stored::Gif),
         // The guess names other formats raster has no reader for; the refusal is the same.
         Ok(_) | Err(_) if heic(bytes) => Err(RasterError::Heic { source }),
         Ok(_) | Err(_) => Err(RasterError::NotAPicture { source }),
@@ -170,7 +225,7 @@ fn fits(source: &str, size: Size, bytes_per_pixel: u8) -> Result<(), RasterError
 
 fn decoder<'a>(
     source: &str,
-    format: ImageFormat,
+    codec: Codec,
     bytes: impl BufRead + Seek + 'a,
 ) -> Result<(Box<dyn ImageDecoder + 'a>, Motion), RasterError> {
     let motion = |moves| {
@@ -180,18 +235,18 @@ fn decoder<'a>(
             Motion::Still
         }
     };
-    Ok(match format {
-        ImageFormat::Png => {
+    Ok(match codec {
+        Codec::Png => {
             let decoder = PngDecoder::new(bytes).map_err(damaged(source))?;
             let moves = decoder.is_apng().map_err(damaged(source))?;
             (Box::new(decoder), motion(moves))
         }
-        ImageFormat::WebP => {
+        Codec::WebP => {
             let decoder = WebPDecoder::new(bytes).map_err(damaged(source))?;
             let moves = decoder.has_animation();
             (Box::new(decoder), motion(moves))
         }
-        _ => {
+        Codec::Jpeg => {
             let decoder = JpegDecoder::new(bytes).map_err(damaged(source))?;
             (Box::new(decoder), Motion::Still)
         }
@@ -205,17 +260,27 @@ pub(crate) fn picture(
     header: &Header,
     bytes: Vec<u8>,
 ) -> Result<DynamicImage, RasterError> {
-    let mut picture = if header.format == ImageFormat::Gif {
-        let mut film = Film::open(source, bytes)?;
-        film.advance()?
-            .ok_or_else(|| damaged(source)("it has no frames"))?;
-        film.canvas.into()
-    } else {
-        let (mut decoder, _) = decoder(source, header.format, Cursor::new(bytes))?;
-        let turn = decoder.orientation().map_err(damaged(source))?;
-        let mut picture = DynamicImage::from_decoder(decoder).map_err(damaged(source))?;
-        picture.apply_orientation(turn);
-        picture
+    let mut picture = match &header.stored {
+        Stored::Gif => {
+            let mut film = Film::open(source, bytes)?;
+            film.advance()?
+                .ok_or_else(|| damaged(source)("it has no frames"))?;
+            film.canvas.into()
+        }
+        Stored::Svg(drawing) => drawing
+            .draw(header.size)
+            .ok_or_else(|| RasterError::DrawnTooLarge {
+                source: source.to_owned(),
+                size: header.size,
+            })?
+            .into(),
+        Stored::Coded(codec) => {
+            let (mut decoder, _) = decoder(source, *codec, Cursor::new(bytes))?;
+            let turn = decoder.orientation().map_err(damaged(source))?;
+            let mut picture = DynamicImage::from_decoder(decoder).map_err(damaged(source))?;
+            picture.apply_orientation(turn);
+            picture
+        }
     };
     if !matches!(
         picture,

@@ -76,6 +76,8 @@ fn broker() -> &'static Broker {
 pub struct Answer {
     /// The line it prints, or the refusal.
     pub text: String,
+    /// What a command that worked says beside its answer.
+    pub aside: String,
     pub failed: bool,
     pub files: Vec<(String, Vec<u8>)>,
     pub derived: Option<DerivedAsset>,
@@ -146,7 +148,8 @@ pub fn replay(line: &str, files: &[&[u8]], earlier: Option<Vec<DerivedAsset>>) -
                 (made.content_type.clone(), contents(file))
             });
             Answer {
-                text: text + &output.stderr,
+                text,
+                aside: output.stderr,
                 failed: false,
                 files: files.collect(),
                 derived: attached
@@ -165,6 +168,7 @@ pub fn replay(line: &str, files: &[&[u8]], earlier: Option<Vec<DerivedAsset>>) -
             };
             Answer {
                 text: text + &refusal,
+                aside: String::new(),
                 failed: true,
                 files: Vec::new(),
                 derived: None,

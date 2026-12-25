@@ -1,12 +1,13 @@
 # dekopon-provider-raster
 
-A Dekopon provider. The `raster` command shrinks, crops and converts the pictures in a chat, makes GIFs of them, and turns a GIF into an MP4 for a chat that takes no GIF. Each command attaches a new picture and leaves the original alone. Nothing is sent: that takes a separately authorized `asset send`.
+A Dekopon provider. The `raster` command shrinks, crops and converts the pictures in a chat, makes GIFs of them, draws an SVG as a PNG, and turns a GIF into an MP4 for a chat that takes no GIF. Each command attaches a new picture and leaves the original alone. Nothing is sent: that takes a separately authorized `asset send`.
 
 ```sh
 raster identify chat-asset:3
 raster convert chat-asset:3 --resize 1600x1600
 raster convert chat-asset:3 --crop 1500x900+8300+100
 raster convert chat-asset:3 --format jpeg --max-bytes 1MB
+raster convert chat-asset:3 --format png --width 1600        # an SVG
 raster gif chat-asset:3 chat-asset:4 chat-asset:5 --delay 900 --max-bytes 5MB
 raster gif chat-asset:3 --grid 3x3 --delay 120
 raster convert chat-asset:3 --format mp4
@@ -20,8 +21,9 @@ The answer is one line that says what was made, and what was given up to make it
 
 ## What it does
 
-- Reads JPEG, PNG, WebP and GIF, up to 100 MiB and 48 Mi pixels (32 Mi with 16 bits a colour, or 24 Mi if some of it can be see-through). Writes JPEG, PNG, GIF and MP4, up to 8 MiB. Of an animated PNG or WebP it reads the first picture, and says so.
+- Reads JPEG, PNG, WebP, GIF and SVG, up to 100 MiB and 48 Mi pixels (32 Mi with 16 bits a colour, or 24 Mi if some of it can be see-through). Writes JPEG, PNG, GIF and MP4, up to 8 MiB. Of an animated PNG or WebP it reads the first picture, and says so.
 - `convert` crops first, then resizes to fit within the box. It keeps the shape and never enlarges. A photo comes out upright, and its other metadata, such as where it was taken, is dropped.
+- `convert` of an SVG draws it, at its own size or as wide as `--width` says, up to 48 Mi pixels. Every label comes out in one built-in font, Liberation Sans, which is as wide as Arial: no bold, no italics, and no letters it lacks, such as emoji or Chinese. Pictures inside the SVG as `data:` links are drawn. Links to files or the network are never opened: the answer says so, and stderr names them. A mistake in the SVG is refused with its line and column. `identify` and `gif` take an SVG too, at its own size.
 - `gif` puts one to five files on one canvas, in order, white where a picture doesn't fill it, at most 2000 pixels on the longer side. A GIF adds its own frames at its own speed, so a second command can add more pictures to the first GIF. Its files may have 1000 frames and 100 million pixels together, counting every frame. Hundreds of frames can come out smaller than asked, so that the call doesn't run out of fuel, and the answer says so.
 - `gif --grid 3x3` cuts each picture into nine equal cells, left to right and then down, and each is a frame. Any grid of 2 to 25 cells works, if a cell has at least 16 pixels on each side. It trims 1% off each side of a cell, because image models often draw thin lines between them. A GIF is not cut.
 - `convert` of a GIF gives a still: up to nine of its frames in a grid, left to right. It is a JPEG, or a PNG where the frames are see-through.
@@ -52,4 +54,4 @@ DEKOPON_PROVIDER_COMPONENT=$PWD/raster-provider.wasm cargo test --locked
 
 `tests/component.rs` runs whole command lines on the built component under those three limits. The tests draw their own pictures.
 
-Licensed under either of Apache-2.0 or MIT, at your option.
+Licensed under either of Apache-2.0 or MIT, at your option. The font in `fonts/` is Liberation Sans 2.1.5, unchanged, under the [SIL Open Font License 1.1](fonts/LiberationSans-LICENSE).

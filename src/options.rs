@@ -256,6 +256,13 @@ pub(crate) fn target(text: &str) -> Result<Target, String> {
     }
 }
 
+/// The width an SVG is drawn at.
+pub(crate) fn width(text: &str) -> Result<NonZeroU32, String> {
+    number(text)
+        .and_then(NonZeroU32::new)
+        .ok_or_else(|| "write a width in pixels, like 1600".to_owned())
+}
+
 /// `5MB` is 5,000,000 bytes, as people mean it, and `5MiB` is 5,242,880.
 pub(crate) fn byte_count(text: &str) -> Result<u32, String> {
     let digits = text.trim_end_matches(|letter: char| letter.is_ascii_alphabetic());
