@@ -4,10 +4,12 @@ mod assets;
 mod decode;
 mod encode;
 mod error;
+mod mp4;
 mod options;
 mod sheet;
+mod video;
 
-pub use error::RasterError;
+pub use error::{Motionless, RasterError};
 
 use clap::{Args, Parser, Subcommand};
 use decode::{Film, Header, Motion, see_through, see_through_film, shown_for, without_idle_alpha};
@@ -15,10 +17,11 @@ use dekopon_provider_sdk::provider::{Assets, Capability, Proposal, Provider, Std
 use dekopon_provider_sdk::{EffectKind, Reuse, RiskLevel};
 use encode::{Fitted, Format, Frame, Held, flattened, resized};
 use image::{DynamicImage, ImageFormat};
-use options::{Colour, Crop, Grid, Size, limit, round_weight, weight};
+use options::{Colour, Crop, Grid, Size, Target, limit, round_weight, weight};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
+use video::{Shot, Video, even};
 
 /// The gateway's limit for documents, which pictures share.
 const MAX_INPUT_BYTES: u64 = 100 * 1024 * 1024;
@@ -28,20 +31,24 @@ const MAX_PIXELS: u64 = 48 * 1024 * 1024;
 const MAX_GIF_PIXELS: u64 = 100_000_000;
 /// Each frame costs fuel however small it is, because it has colours of its own to learn.
 const MAX_GIF_FRAMES: u64 = 1_000;
-/// What a GIF may use of the 100 billion fuel of a call.
+/// What a GIF or a video may use of the 100 billion fuel of a call.
 const GIF_FUEL: u64 = 90_000_000_000;
 /// Reading a pixel, measured on the component and rounded up. A photo is packed tighter.
 const FILM_READ_FUEL: u64 = 150;
 const PHOTO_READ_FUEL: u64 = 400;
+/// The same for a frame of a video, with a change of its colours.
+const SHOT_FUEL: u64 = 300;
 /// The broker attaches nothing larger.
 const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 /// The broker passes at most five files to one call.
 const MAX_FILES: usize = 5;
+/// Of a GIF, and of a video: more than a phone's decoder takes would not play.
 const LARGEST_GIF: Size = Size::new(2000, 2000);
 /// The most frames of a GIF that a still of it shows.
 const STILL_FRAMES: u64 = 9;
 /// A cell of a grid with a shorter side shows nothing worth a frame.
 const SMALLEST_CELL: u32 = 16;
+const NO_QUALITY: &str = "--quality did nothing: it is for --format jpeg";
 const DEFAULT_QUALITY: u8 = 88;
 const DEFAULT_DELAY_MS: u32 = 700;
 
@@ -54,15 +61,17 @@ Make one small enough to send on:
   raster convert chat-asset:3 --format jpeg --max-bytes 1MB
 Make a looping GIF:
   raster gif chat-asset:3 chat-asset:4 chat-asset:5 --delay 900 --max-bytes 5MB
-Make one of a single picture that holds nine frames, 3 by 3:
-  raster gif chat-asset:3 --grid 3x3 --delay 120";
+Make one of a picture that holds nine frames:
+  raster gif chat-asset:3 --grid 3x3 --delay 120
+Make a video of a GIF, for a chat that takes no GIF:
+  raster convert chat-asset:3 --format mp4";
 
 #[derive(Parser)]
 #[command(
     name = "raster",
     version,
     before_help = EXAMPLES,
-    about = "Shrink, crop and convert pictures, and join them into GIFs, exactly: every word and colour stays, and you set the order and how long each one shows. Draws nothing new. Reads JPEG, PNG, WebP and GIF, up to 100 MiB and 50 million pixels. No HEIC: heic converts the photo. No video: ask for screenshots of it. Attaches a new picture of at most 8 MiB and sends nothing: use asset send for that. Free, and takes seconds. Don't open a GIF, a model can't: raster convert chat-asset:N gives a still of its frames.",
+    about = "Shrink, crop and convert pictures, and join them into GIFs, exactly: every word and colour stays, and you set the order and how long each one shows. Draws nothing new. Reads JPEG, PNG, WebP and GIF, up to 100 MiB and 50 million pixels. No HEIC: heic converts the photo. Reads no video: ask for screenshots of it. Attaches a new picture of at most 8 MiB and sends nothing: use asset send for that. Free, and takes seconds. Don't open a GIF, a model can't: raster convert chat-asset:N gives a still of its frames.",
     arg_required_else_help = true
 )]
 pub struct RasterArgs {
@@ -75,10 +84,10 @@ enum Command {
     /// Say what a picture is: format, size, bytes, frames, see-through or not
     #[command(before_help = "raster identify chat-asset:3")]
     Identify(IdentifyInput),
-    /// Make a smaller, cropped or converted copy, or a still of a GIF
+    /// Make a smaller, cropped or converted copy, or a still or MP4 of a GIF
     #[command(
         before_help = "raster convert chat-asset:3 --resize 1600x1600",
-        after_help = "Crops first, then resizes. The result always fits 8 MiB and --max-bytes: a JPEG's quality goes down to 70, then the size, and the answer says so. A GIF gives up to nine of its frames in one picture, left to right; --crop then cuts each frame."
+        after_help = "Crops first, then resizes. The result always fits 8 MiB and --max-bytes: a JPEG's quality goes down to 70, then the size, and the answer says so. A GIF gives up to nine of its frames in one picture, left to right; --crop then cuts each frame. --format mp4 makes a silent video of a GIF instead, all its frames at their own speed, again and again for at least six seconds, for a chat that takes no GIF: raster convert chat-asset:<the GIF> --format mp4. It has even sides of at most 2000 pixels, and white where the GIF is see-through, unless --background says otherwise. To fit, its quality goes down first, then its size."
     )]
     Convert(ConvertInput),
     /// Make a looping GIF of one to five pictures or GIFs, in order
@@ -111,10 +120,10 @@ pub struct ConvertInput {
     #[arg(long, value_name = "WxH")]
     #[serde(skip_serializing_if = "Option::is_none")]
     resize: Option<Size>,
-    /// jpeg or png [default: jpeg for a JPEG or a GIF's opaque frames, else png]
-    #[arg(long, value_name = "jpeg|png", value_parser = options::format)]
+    /// jpeg or png, or mp4 for a GIF [default: jpeg for a JPEG or a GIF's opaque frames, else png]
+    #[arg(long, value_name = "jpeg|png|mp4", value_parser = options::target)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    format: Option<Format>,
+    format: Option<Target>,
     /// How well a JPEG is kept, 1 to 100 [default: 88]
     #[arg(long, value_name = "Q", value_parser = clap::value_parser!(u8).range(1..=100))]
     #[schemars(range(min = 1, max = 100))]
@@ -213,7 +222,7 @@ pub struct Convert;
 impl Capability for Convert {
     type Provider = RasterProvider;
     const NAME: &'static str = "convert";
-    const DESCRIPTION: &'static str = "Attach a smaller, cropped or converted copy of a picture, or a still of a GIF, at most 8 MiB";
+    const DESCRIPTION: &'static str = "Attach a smaller, cropped or converted copy of a picture, or a still or an MP4 video of a GIF, at most 8 MiB";
     const EFFECT: EffectKind = EffectKind::LocalWrite;
     const RISK: RiskLevel = RiskLevel::Low;
     const REUSE: Reuse = Reuse::Derived;
@@ -299,6 +308,12 @@ fn identify(source: &str, bytes: Vec<u8>) -> Result<String, RasterError> {
 fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
     let source = input.source.as_str();
     let header = Header::read(source, &bytes)?;
+    let asked = match input.format {
+        Some(Target::Mp4) => return film(input, &header, bytes),
+        Some(Target::Jpeg) => Some(Format::Jpeg),
+        Some(Target::Png) => Some(Format::Png),
+        None => None,
+    };
     let mut notes = Vec::new();
     let (mut picture, usual) = if let Motion::Gif { .. } = header.motion {
         let sheet = sheet::sheet(source, &header, bytes, input.crop, input.background)?;
@@ -324,7 +339,7 @@ fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
     if input.crop.is_some() {
         notes.push(format!("cut from {}", header.size));
     }
-    let format = input.format.unwrap_or(usual);
+    let format = asked.unwrap_or(usual);
     if see_through(&picture) {
         match input.background {
             Some(behind) => picture = flattened(picture, behind.pixel()).into(),
@@ -360,7 +375,7 @@ fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
         }
     }
     if format == Format::Png && input.quality.is_some() {
-        notes.push("--quality did nothing: it is for --format jpeg".to_owned());
+        notes.push(NO_QUALITY.to_owned());
     }
     let name = match format {
         Format::Jpeg => "JPEG",
@@ -372,6 +387,120 @@ fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
         content_type: format.content_type(),
         line: notes.join(", "),
     })
+}
+
+/// A GIF as a silent video, its loop repeated because a chat plays a video once.
+fn film(input: &ConvertInput, header: &Header, bytes: Vec<u8>) -> Result<Made, RasterError> {
+    let source = input.source.as_str();
+    let why = match (header.motion, header.format) {
+        (Motion::Gif { .. }, _) => None,
+        (Motion::FirstOnly, _) => Some(Motionless::FirstOnly),
+        (Motion::Still, ImageFormat::Gif) => Some(Motionless::GifOfOneFrame),
+        (Motion::Still, _) => Some(Motionless::Picture),
+    };
+    if let Some(why) = why {
+        return Err(RasterError::NoVideo {
+            source: source.to_owned(),
+            why,
+        });
+    }
+    if !header.joins() {
+        return Err(too_long(source, header));
+    }
+    let bounds = input
+        .resize
+        .map_or(LARGEST_GIF, |bounds| bounds.within_each(LARGEST_GIF));
+    let behind = input.background.unwrap_or(Colour::WHITE);
+    let mut before = header.size;
+    let mut coloured = false;
+    let mut shots = Vec::new();
+    let mut film = Film::open(source, bytes)?;
+    while let Some(stored) = film.advance()? {
+        let frame = decode::cut(source, film.canvas.clone().into(), input.crop)?;
+        before = Size::new(frame.width(), frame.height());
+        let (frame, seen_through) = opaque_within(frame, bounds, behind)?;
+        coloured |= seen_through;
+        shots.push(Shot::new(&frame.into_rgb8(), shown_for(stored)));
+    }
+    drop(film);
+    let fuel = GIF_FUEL.saturating_sub(header.pixels() * SHOT_FUEL);
+    let limit = limit(input.max_bytes);
+    let Video {
+        bytes,
+        size,
+        plays,
+        centis,
+        mut coarser,
+        held,
+    } = video::video(&shots, limit, fuel)?;
+    let count = format!("{} frames", shots.len());
+    let mut notes = vec![size.to_string(), count.clone()];
+    if plays > 1 {
+        notes.push(format!("played {plays} times"));
+    }
+    notes.extend([seconds(centis), round_weight(bytes.len())]);
+    if input.crop.is_some() {
+        notes.push(format!("cut from {}", header.size));
+    }
+    let asked = before.within(bounds);
+    let fit = round_weight(limit);
+    if size != even(asked) {
+        let lower = if coarser && held == Held::Weight {
+            coarser = false;
+            " and in lower quality"
+        } else {
+            ""
+        };
+        let why = held.why(limit, &count);
+        notes.push(format!("shrunk from {before}{lower}{why}"));
+    } else if asked != before && input.resize.is_some_and(|resize| resize == bounds) {
+        notes.push(format!("resized from {before}"));
+    } else if asked != before {
+        notes.push(format!(
+            "shrunk from {before}: a video is at most {} pixels on its longer side",
+            LARGEST_GIF.edge()
+        ));
+    }
+    if coarser {
+        notes.push(format!("in lower quality to fit {fit}"));
+    }
+    if coloured && input.background.is_none() {
+        notes.push("white where it was see-through".to_owned());
+    }
+    if input.quality.is_some() {
+        notes.push(NO_QUALITY.to_owned());
+    }
+    Ok(Made {
+        bytes,
+        content_type: "video/mp4",
+        line: notes.join(", "),
+    })
+}
+
+/// A frame no larger than `bounds`, with one colour behind it, and whether any of that shows.
+fn opaque_within(
+    picture: DynamicImage,
+    bounds: Size,
+    behind: Colour,
+) -> Result<(DynamicImage, bool), RasterError> {
+    let mut picture = without_idle_alpha(picture);
+    let size = Size::new(picture.width(), picture.height());
+    let small = size.within(bounds);
+    if small != size {
+        picture = resized(picture, small)?;
+    }
+    if !see_through(&picture) {
+        return Ok((picture, false));
+    }
+    Ok((flattened(picture, behind.pixel()).into(), true))
+}
+
+fn too_long(source: &str, header: &Header) -> RasterError {
+    RasterError::GifTooLong {
+        source: source.to_owned(),
+        frames: header.frames(),
+        pixels: header.pixels(),
+    }
 }
 
 /// An agent that wanted a smaller moving GIF learns here that this one doesn't move.
@@ -416,16 +545,8 @@ fn gif(
     let mut whitened = false;
     // Each picture is shrunk as it is read, so five phone photos fit in memory.
     let mut take = |picture: DynamicImage, centis| {
-        let mut picture = without_idle_alpha(picture);
-        let size = Size::new(picture.width(), picture.height());
-        let small = size.within(bounds);
-        if small != size {
-            picture = resized(picture, small)?;
-        }
-        if see_through(&picture) {
-            whitened = true;
-            picture = flattened(picture, Colour::WHITE.pixel()).into();
-        }
+        let (picture, seen_through) = opaque_within(picture, bounds, Colour::WHITE)?;
+        whitened |= seen_through;
         frames.push(Frame { picture, centis });
         Ok::<_, RasterError>(())
     };
@@ -481,10 +602,7 @@ fn gif(
         line += &cut_into(grid, &headers);
     }
     if size != asked {
-        line += &match held {
-            Held::Weight => format!(", shrunk from {before} to fit {}", round_weight(limit)),
-            Held::Fuel => format!(", shrunk from {before}: {count} are too much work any larger"),
-        };
+        line += &format!(", shrunk from {before}{}", held.why(limit, &count));
     } else if asked != before && input.resize.is_some_and(|resize| resize == bounds) {
         line += &format!(", resized from {before}");
     } else if asked != before {
@@ -539,11 +657,7 @@ fn headers(
         return Err(RasterError::FileCount);
     };
     if let Some((source, header)) = files().find(|(_, header)| !header.joins()) {
-        return Err(RasterError::GifTooLong {
-            source: source.clone(),
-            frames: header.frames(),
-            pixels: header.pixels(),
-        });
+        return Err(too_long(source, header));
     }
     for (source, header) in files() {
         if let Some(grid) = header.grid(input.grid) {

@@ -2,6 +2,8 @@
 
 #[path = "../tests/pictures/mod.rs"]
 mod pictures;
+#[path = "../tests/videos/mod.rs"]
+mod videos;
 
 use super::*;
 use dekopon_provider_sdk::{CommandRunOutcome, provider};
@@ -53,7 +55,7 @@ fn size_of(made: &Made) -> (u32, u32) {
 }
 
 #[test]
-fn help_opens_with_the_five_examples_and_they_all_run() {
+fn help_opens_with_the_six_examples_and_they_all_run() {
     let help = printed("--help");
     assert!(
         help.starts_with("Make a copy small enough to look at:\n"),
@@ -62,10 +64,10 @@ fn help_opens_with_the_five_examples_and_they_all_run() {
     assert_eq!(printed(""), help);
     let examples: Vec<&str> = help
         .lines()
-        .take(10)
+        .take(12)
         .filter_map(|line| line.trim().strip_prefix("raster "))
         .collect();
-    assert_eq!(examples.len(), 5);
+    assert_eq!(examples.len(), 6);
     for example in examples {
         assert!(
             matches!(command(example), CommandRunOutcome::Proposed { .. }),
@@ -94,9 +96,10 @@ fn the_first_page_says_what_raster_is_for_and_stays_short() {
     let page = help.split_whitespace().collect::<Vec<_>>().join(" ");
     for fact in [
         "every word and colour stays, and you set the order and how long each one shows. Draws nothing new.",
-        "No HEIC: heic converts the photo. No video: ask for screenshots of it.",
+        "No HEIC: heic converts the photo. Reads no video: ask for screenshots of it.",
         "Don't open a GIF, a model can't: raster convert chat-asset:N gives a still of its frames.",
         "raster gif chat-asset:3 --grid 3x3 --delay 120",
+        "Make a video of a GIF, for a chat that takes no GIF: raster convert chat-asset:3 --format mp4",
     ] {
         assert!(page.contains(fact), "{fact}: {help}");
     }
@@ -138,7 +141,7 @@ fn a_wrong_word_is_answered_with_the_right_one() {
         (&format!("{photo} --resize 50%"), "like 1600x1600"),
         (&format!("{photo} --resize 0x5"), "like 1600x1600"),
         (&format!("{photo} --format gif"), "raster gif chat-asset:N"),
-        (&format!("{photo} --format webp"), "write jpeg or png"),
+        (&format!("{photo} --format webp"), "write jpeg, png or mp4"),
         (&format!("{photo} --quality 0"), "1..=100"),
         (&format!("{photo} --background red"), "'#RRGGBB'"),
         (&format!("{photo} --background #12345é"), "'#RRGGBB'"),
@@ -302,15 +305,20 @@ fn a_jpeg_gives_up_quality_first_and_then_size_and_says_so() {
 #[test]
 fn a_limit_nothing_fits_ends_with_one_that_works() {
     let png = pictures::png(&pictures::photo(1200, 900, 1));
-    for command in ["convert chat-asset:1", "gif chat-asset:1"] {
-        let refused = refusal(&format!("{command} --max-bytes 100"), &[&png]);
+    let film = pictures::film((1200, 900), 3, 20, pictures::noise);
+    for (command, file) in [
+        ("convert chat-asset:1", &png),
+        ("gif chat-asset:1", &png),
+        ("convert chat-asset:1 --format mp4", &film),
+    ] {
+        let refused = refusal(&format!("{command} --max-bytes 100"), &[file]);
         assert!(
             refused.starts_with("a limit of 100 bytes is too small: at 64x48 "),
             "{refused}"
         );
         let (_, advice) = refused.split_once("Try ").expect("advice");
         assert!(
-            raster(&format!("{command} {advice}"), &[&png]).is_ok(),
+            raster(&format!("{command} {advice}"), &[file]).is_ok(),
             "{refused}"
         );
     }
@@ -849,4 +857,224 @@ fn a_closed_pipe_is_an_error_with_its_cause() {
     }
     let error = answer(&mut Closed, "line").expect_err("closed");
     assert!(error.to_string().contains("broken pipe"), "{error}");
+}
+
+const TO_VIDEO: &str = "convert chat-asset:1 --format mp4";
+
+/// The frames another decoder finds in the GIF, on `behind` and without an odd last row or column.
+fn even_frames(film: &[u8], behind: Colour) -> Vec<RgbImage> {
+    let decoder = GifDecoder::new(Cursor::new(film)).expect("a GIF");
+    let frames = decoder.into_frames().map(|frame| {
+        let frame = flattened(frame.expect("a frame").into_buffer().into(), behind.pixel());
+        let (width, height) = (frame.width() & !1, frame.height() & !1);
+        image::imageops::crop_imm(&frame, 0, 0, width, height).to_image()
+    });
+    frames.collect()
+}
+
+#[test]
+fn a_video_keeps_the_order_and_the_delays_of_the_gif() {
+    let shades: Vec<_> = (0..9_u8)
+        .map(|index| ([index * 28, 250 - index * 28, 90], 3 + u16::from(index) * 4))
+        .collect();
+    // A delay of next to nothing shows for a tenth of a second, as in a browser.
+    let film = pictures::gif((64, 48), &[&shades[..], &[([0; 3], 0)]].concat());
+    let made = raster(TO_VIDEO, &[&film]).expect("a video");
+    assert_eq!(made.content_type, "video/mp4");
+    assert!(
+        made.line
+            .starts_with("64x48, 10 frames, played 4 times, 7.2 s, "),
+        "{}",
+        made.line
+    );
+    let video = videos::read(&made.bytes);
+    assert_eq!(video.boxes, ["ftyp", "moov", "mdat"]);
+    assert_eq!(video.millis, 7_240);
+    // One key frame a loop: two in a row would need numbers the encoder doesn't give them.
+    assert_eq!(video.kinds, "IPPPPPPPPP".repeat(4));
+    let shown = video.one_of(4);
+    let delays: Vec<u32> = shown.iter().map(|(_, delay)| *delay).collect();
+    assert_eq!(delays, [30, 70, 110, 150, 190, 230, 270, 310, 350, 100]);
+    for ((frame, _), drawn) in shown.iter().zip(even_frames(&film, Colour::WHITE)) {
+        assert!(videos::apart(frame, &drawn) < 4.0);
+    }
+    // One that lasts long enough is played once.
+    let film = pictures::gif((64, 48), &[([9, 99, 9], 300), ([99, 9, 9], 300)]);
+    let made = raster(TO_VIDEO, &[&film]).expect("a video");
+    assert!(
+        made.line.starts_with("64x48, 2 frames, 6.0 s, "),
+        "{}",
+        made.line
+    );
+}
+
+/// Colour is stored for each two by two, so a pattern finer than that is compared in grey.
+fn grey(frame: &RgbImage) -> RgbImage {
+    let grey = DynamicImage::from(frame.clone()).into_luma8();
+    DynamicImage::from(grey).into_rgb8()
+}
+
+#[test]
+fn an_odd_a_thin_and_a_see_through_gif_become_videos() {
+    let odd = pictures::film((61, 47), 3, 20, pictures::ball);
+    let black: Colour = "black".parse().expect("a colour");
+    let white = ", white where it was see-through";
+    for (film, more, behind, size, note) in [
+        (odd, "", Colour::WHITE, (60, 46), None),
+        (
+            pictures::see_through_film((61, 47), 3),
+            "",
+            Colour::WHITE,
+            (60, 46),
+            Some(white),
+        ),
+        (
+            pictures::see_through_film((61, 47), 3),
+            " --background black",
+            black,
+            (60, 46),
+            None,
+        ),
+        (vanishing(), "", Colour::WHITE, (40, 30), Some(white)),
+        // Frames that cover a part, and are cleared away in every way there is.
+        (patchwork(), "", Colour::WHITE, (40, 30), Some(white)),
+    ] {
+        let made = raster(&format!("{TO_VIDEO}{more}"), &[&film]).expect("a video");
+        assert_eq!(
+            made.line.contains("see-through"),
+            note.is_some(),
+            "{}",
+            made.line
+        );
+        assert!(
+            note.is_none_or(|note| made.line.ends_with(note)),
+            "{}",
+            made.line
+        );
+        let video = videos::read(&made.bytes);
+        assert_eq!(video.size, size);
+        let drawn = even_frames(&film, behind);
+        for ((frame, _), drawn) in video.frames.iter().zip(&drawn) {
+            let apart = videos::apart(&grey(frame), &grey(drawn));
+            assert!(apart < 9.0, "{apart}: {}", made.line);
+        }
+    }
+    let thin = pictures::gif((1, 1), &[([250, 10, 10], 50), ([10, 10, 250], 50)]);
+    let video = videos::read(&raster(TO_VIDEO, &[&thin]).expect("a video").bytes);
+    assert_eq!(video.size, (2, 2));
+    assert!(video.frames[0].0[(1, 1)].0[0] > 200 && video.frames[1].0[(1, 1)].0[2] > 200);
+}
+
+#[test]
+fn a_video_is_cut_and_resized_like_a_picture() {
+    let film = pictures::film((600, 400), 4, 50, pictures::ball);
+    let line =
+        "convert chat-asset:1 --resize 150x150 --crop 300x200+20+80 --format mp4 --quality 9";
+    let made = raster(line, &[&film]).expect("a video");
+    let says =
+        ", cut from 600x400, resized from 300x200, --quality did nothing: it is for --format jpeg";
+    assert!(
+        made.line
+            .starts_with("150x100, 4 frames, played 3 times, 6.0 s, ")
+            && made.line.ends_with(says),
+        "{}",
+        made.line
+    );
+    let video = videos::read(&made.bytes);
+    for ((frame, _), drawn) in video.frames.iter().zip(even_frames(&film, Colour::WHITE)) {
+        let part = image::imageops::crop_imm(&drawn, 20, 80, 300, 200).to_image();
+        let part = resized(part.into(), Size::new(150, 100)).expect("a part");
+        let apart = videos::apart(&grey(frame), &grey(&part.into_rgb8()));
+        assert!(apart < 5.0, "{apart}");
+    }
+    let outside = refusal(
+        "convert chat-asset:1 --format mp4 --crop 9x9+600+0",
+        &[&film],
+    );
+    assert!(outside.contains("is outside chat-asset:1"), "{outside}");
+
+    let wide = pictures::gif((3001, 300), &[([9, 99, 9], 50), ([99, 9, 9], 50)]);
+    let made = raster(TO_VIDEO, &[&wide]).expect("a video");
+    let says = "shrunk from 3001x300: a video is at most 2000 pixels on its longer side";
+    assert!(
+        made.line.starts_with("2000x200, ") && made.line.ends_with(says),
+        "{}",
+        made.line
+    );
+}
+
+#[test]
+fn a_video_gives_up_quality_first_and_then_size_and_says_so() {
+    let film = pictures::film((600, 400), 6, 20, pictures::noise);
+    let whole = raster(TO_VIDEO, &[&film]).expect("a video").bytes.len();
+    let roomy = whole + whole / 9;
+    for (limit, smaller, says) in [
+        (roomy, false, ""),
+        (whole * 4 / 5, false, ", in lower quality to fit "),
+        (
+            whole / 20,
+            true,
+            ", shrunk from 600x400 and in lower quality to fit ",
+        ),
+    ] {
+        let line = format!("{TO_VIDEO} --max-bytes {limit}");
+        let made = raster(&line, &[&film]).expect("a video");
+        assert!(made.bytes.len() <= limit, "{}", made.line);
+        assert!(made.line.contains(says), "{}", made.line);
+        assert_eq!(
+            made.line.contains(" to fit "),
+            limit != roomy,
+            "{}",
+            made.line
+        );
+        let video = videos::read(&made.bytes);
+        assert_eq!(video.size.0 < 600, smaller, "{}", made.line);
+    }
+    // The limit is on the whole file, however often the loop is in it.
+    let heavy = pictures::film((1200, 1200), 5, 5, pictures::noise);
+    let made = raster(TO_VIDEO, &[&heavy]).expect("a video");
+    assert!(made.bytes.len() <= MAX_OUTPUT_BYTES);
+    assert!(
+        made.line.contains(", played 24 times, ") && made.line.ends_with(" to fit 8.4 MB"),
+        "{}",
+        made.line
+    );
+}
+
+#[test]
+fn what_does_not_move_is_refused_with_the_command_that_makes_it_move() {
+    let sheet = pictures::png(&pictures::sheet((300, 300), (3, 3), 0));
+    let refused = refusal(TO_VIDEO, &[&sheet]);
+    assert_eq!(
+        refused,
+        "chat-asset:1 doesn't move, so there is no video to make. Make a GIF of two or more pictures first: raster gif chat-asset:1 chat-asset:<another>, or of one picture that holds nine frames: raster gif chat-asset:1 --grid 3x3. Then: raster convert chat-asset:<that GIF> --format mp4"
+    );
+    let one = pictures::gif((98, 98), &[([9, 99, 9], 50)]);
+    let refused = refusal(TO_VIDEO, &[&one]);
+    assert_eq!(
+        refused,
+        "chat-asset:1 is a GIF of one frame, so there is no video to make. Add another picture to it first: raster gif chat-asset:1 chat-asset:<another>. Then: raster convert chat-asset:<that GIF> --format mp4"
+    );
+    // Each way on leads to a video.
+    for (line, files) in [
+        ("gif chat-asset:1 chat-asset:2", [&sheet, &one]),
+        ("gif chat-asset:1 --grid 3x3", [&sheet, &one]),
+        ("gif chat-asset:1 chat-asset:2", [&one, &sheet]),
+    ] {
+        let film = raster(line, &files.map(Vec::as_slice)).expect("a GIF");
+        assert!(raster(TO_VIDEO, &[&film.bytes]).is_ok(), "{line}");
+    }
+
+    let mut moving = sheet;
+    let says = b"\0\0\0\x08acTL\0\0\0\x02\0\0\0\0\xf3\x8d\x93\x70";
+    moving.splice(33..33, says.iter().copied());
+    assert_eq!(
+        refusal(TO_VIDEO, &[&moving]),
+        "chat-asset:1 is an animation, and raster reads only its first picture, so there is no video to make. Ask for it as a GIF."
+    );
+    let long = pictures::gif((1000, 1000), &[([1, 2, 3], 5); 101]);
+    assert_eq!(
+        refusal(TO_VIDEO, &[&long]),
+        "chat-asset:1 has 101 frames, 101 million pixels; raster makes a GIF or a video of up to 1000 frames and 100 million pixels. raster convert chat-asset:1 shows 9 of its frames"
+    );
 }

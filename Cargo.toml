@@ -20,6 +20,9 @@ color_quant = "=1.1.0"
 fast_image_resize = { version = "=6.2.0", default-features = false, features = ["image"] }
 gif = "=0.14.2"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+# Without `asm`, which is `unsafe`.
+rusty_h264-common = { version = "=1.0.0", default-features = false, features = ["std"] }
+rusty_h264-encoder = { version = "=1.0.0", default-features = false, features = ["std"] }
 schemars = "=1.2.2"
 serde = { version = "=1.0.230", features = ["derive"] }
 
@@ -31,6 +34,7 @@ dekopon-core = "=0.126.0"
 dekopon-http-host = "=0.126.0"
 dekopon-provider-sdk-testkit = "=0.126.0"
 image = { version = "=0.25.10", default-features = false, features = ["gif"] }
+rusty_h264-decoder = { version = "=1.0.0", default-features = false, features = ["std"] }
 serde_json = "=1.0.157"
 tempfile = "3"
 tokio = { version = "=1.55.0", features = ["macros", "rt-multi-thread"] }
@@ -68,5 +72,8 @@ image = { opt-level = 3 }
 image-webp = { opt-level = 3 }
 miniz_oxide = { opt-level = 3 }
 png = { opt-level = 3 }
+rusty_h264-common = { opt-level = 3 }
+rusty_h264-decoder = { opt-level = 3 }
+rusty_h264-encoder = { opt-level = 3 }
 weezl = { opt-level = 3 }
 zune-jpeg = { opt-level = 3 }

@@ -119,3 +119,69 @@ pub fn gif(size: (u16, u16), frames: &[([u8; 3], u16)]) -> Vec<u8> {
     }
     encoder.into_inner().expect("a GIF")
 }
+
+/// A GIF whose frames `draw` a red-green-blue 3-3-2 byte at each place and frame, all shown for
+/// `centis`.
+pub fn film(
+    (width, height): (u16, u16),
+    frames: u32,
+    centis: u16,
+    draw: impl Fn(u32, u32, u32) -> u8,
+) -> Vec<u8> {
+    let palette: Vec<u8> = (0..=255_u8)
+        .flat_map(|index| {
+            let level = |bits: u8, most: u8| (u16::from(bits) * 255 / u16::from(most)) as u8;
+            [
+                level(index >> 5, 7),
+                level(index >> 2 & 7, 7),
+                level(index & 3, 3),
+            ]
+        })
+        .collect();
+    let mut encoder = gif::Encoder::new(Vec::new(), width, height, &palette).expect("a GIF");
+    for index in 0..frames {
+        let pixels: Vec<u8> = (0..u32::from(height))
+            .flat_map(|y| (0..u32::from(width)).map(move |x| (x, y)))
+            .map(|(x, y)| draw(x, y, index))
+            .collect();
+        let mut frame = gif::Frame::from_indexed_pixels(width, height, pixels, None);
+        frame.delay = centis;
+        encoder.write_frame(&frame).expect("a frame");
+    }
+    encoder.into_inner().expect("a GIF")
+}
+
+/// A GIF of a red square that grows on nothing, each frame drawn afresh.
+pub fn see_through_film((width, height): (u16, u16), frames: u16) -> Vec<u8> {
+    let mut encoder =
+        gif::Encoder::new(Vec::new(), width, height, &[0, 0, 0, 220, 20, 20]).expect("a GIF");
+    for index in 0..frames {
+        let edge = height / 2 + index;
+        let within = |side: u16, at: u16| (side / 4..side / 4 + edge).contains(&at);
+        let pixels: Vec<u8> = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .map(|(x, y)| u8::from(within(width, x) && within(height, y)))
+            .collect();
+        let mut frame = gif::Frame::from_indexed_pixels(width, height, pixels, Some(0));
+        frame.dispose = gif::DisposalMethod::Background;
+        frame.delay = 10;
+        encoder.write_frame(&frame).expect("a frame");
+    }
+    encoder.into_inner().expect("a GIF")
+}
+
+/// Every pixel different in every frame, which is the most work there is.
+pub fn noise(x: u32, y: u32, frame: u32) -> u8 {
+    let mut grain = (x ^ y.rotate_left(16) ^ frame.rotate_left(8)).wrapping_mul(0x9E37_79B1);
+    grain ^= grain >> 15;
+    (grain.wrapping_mul(0x85EB_CA77) >> 21) as u8
+}
+
+/// A ball that crosses a still, grainy room.
+pub fn ball(x: u32, y: u32, frame: u32) -> u8 {
+    let (left, top) = (60 + frame * 9 % 400, 120 + frame * 5 % 200);
+    if x.abs_diff(left).pow(2) + y.abs_diff(top).pow(2) < 50 * 50 {
+        return 0xe4;
+    }
+    (((x / 40 + y / 60) % 8) << 2) as u8 | (noise(x, y, 0) & 1)
+}

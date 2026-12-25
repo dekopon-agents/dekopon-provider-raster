@@ -1,5 +1,5 @@
 //! What a command line can say, and how the answers print it back.
-use crate::{MAX_OUTPUT_BYTES, encode::Format};
+use crate::MAX_OUTPUT_BYTES;
 use image::Rgb;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -235,12 +235,24 @@ impl FromStr for Colour {
     }
 }
 
-pub(crate) fn format(text: &str) -> Result<Format, String> {
+/// What `convert` makes.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Target {
+    Jpeg,
+    Png,
+    Mp4,
+}
+
+pub(crate) fn target(text: &str) -> Result<Target, String> {
     match text {
-        "jpeg" | "jpg" => Ok(Format::Jpeg),
-        "png" => Ok(Format::Png),
-        "gif" => Err("convert makes jpeg or png; for a GIF: raster gif chat-asset:N".to_owned()),
-        _ => Err("write jpeg or png".to_owned()),
+        "jpeg" | "jpg" => Ok(Target::Jpeg),
+        "png" => Ok(Target::Png),
+        "mp4" => Ok(Target::Mp4),
+        "gif" => {
+            Err("convert makes jpeg, png or mp4; for a GIF: raster gif chat-asset:N".to_owned())
+        }
+        _ => Err("write jpeg, png or mp4".to_owned()),
     }
 }
 

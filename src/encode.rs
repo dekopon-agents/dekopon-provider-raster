@@ -1,5 +1,9 @@
 //! Writes a picture or a GIF that keeps its limit, giving up quality first and then size.
-use crate::{RasterError, decode::see_through, options::Size};
+use crate::{
+    RasterError,
+    decode::see_through,
+    options::{Size, round_weight},
+};
 use fast_image_resize::{FilterType, MulDiv, ResizeAlg, ResizeOptions, Resizer};
 use image::{
     DynamicImage, ExtendedColorType, ImageEncoder, Rgb, RgbImage,
@@ -9,12 +13,10 @@ use image::{
     },
     imageops,
 };
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Format {
+/// How a picture that doesn't move is written.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Format {
     Jpeg,
     Png,
 }
@@ -31,7 +33,7 @@ impl Format {
 /// Below this a JPEG shows its blocks, so the size goes down instead.
 const LEAST_QUALITY: u8 = 70;
 /// Nothing is worth looking at under this many pixels on its longer side.
-const SMALLEST_EDGE: u32 = 64;
+pub(crate) const SMALLEST_EDGE: u32 = 64;
 /// Above this many pixels, a sample of the rows tells whether a full try is worth its cost.
 const SAMPLED_PIXELS: u64 = 4_000_000;
 const SAMPLED_BANDS: usize = 8;
@@ -144,7 +146,7 @@ fn sampled_weight(
     Ok(Some(scale(bytes, rows as f64 / taken as f64)))
 }
 
-fn scale(bytes: usize, by: f64) -> usize {
+pub(crate) fn scale(bytes: usize, by: f64) -> usize {
     (bytes as f64 * by) as usize
 }
 
@@ -189,7 +191,7 @@ pub(crate) fn still(
 }
 
 /// The longer side likely to fit: always under the last one, and never under the smallest.
-fn smaller_edge(size: Size, bytes: usize, limit: usize) -> Result<u32, RasterError> {
+pub(crate) fn smaller_edge(size: Size, bytes: usize, limit: usize) -> Result<u32, RasterError> {
     let edge = size.edge();
     if edge <= SMALLEST_EDGE {
         return Err(RasterError::CannotFit { limit, size, bytes });
@@ -200,7 +202,7 @@ fn smaller_edge(size: Size, bytes: usize, limit: usize) -> Result<u32, RasterErr
 }
 
 /// Leaves room, on each side, for a small picture taking more bytes for each pixel.
-const MARGIN: f64 = 0.93;
+pub(crate) const MARGIN: f64 = 0.93;
 
 /// One picture of a GIF, no larger than the GIF will be.
 pub(crate) struct Frame {
@@ -222,12 +224,22 @@ fn canvas(frames: &[Frame], edge: u32) -> Size {
     sizes.fold(Size::new(1, 1), Size::and)
 }
 
-/// What kept a GIF smaller than it was asked to be.
+/// What kept a GIF or a video smaller than it was asked to be.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Held {
     Weight,
     /// Drawing so many frames any larger would use up the fuel of the call.
     Fuel,
+}
+
+impl Held {
+    /// How the answer goes on after the size it was shrunk from.
+    pub(crate) fn why(self, limit: usize, frames: &str) -> String {
+        match self {
+            Self::Weight => format!(" to fit {}", round_weight(limit)),
+            Self::Fuel => format!(": {frames} are too much work any larger"),
+        }
+    }
 }
 
 /// A GIF is tried at this size first, to learn what its frames cost.
