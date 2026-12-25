@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- `raster convert` draws an SVG, such as a chart, as a PNG. `--width` sets its size, its labels use one built-in font, and what it links to outside itself is left out and named on stderr.
+- `raster convert` draws an SVG, such as a chart, as a PNG. `--width` sets its size, its labels use one built-in font, and what it links to outside itself is left out, and stderr says how many links that is.
 
 ## [0.2.0] - 2026-12-25
 

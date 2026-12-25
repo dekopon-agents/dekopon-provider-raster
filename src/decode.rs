@@ -1,6 +1,6 @@
 //! Reads a picture upright, and a GIF frame by frame.
 use crate::{
-    MAX_GIF_FRAMES, MAX_GIF_PIXELS, MAX_PIXELS, RasterError,
+    LARGEST_GIF, MAX_GIF_FRAMES, MAX_GIF_PIXELS, MAX_PIXELS, RasterError,
     options::{Crop, Grid, Size},
     svg::{self, Drawing},
 };
@@ -117,12 +117,18 @@ fn drawn_size(
 ) -> Result<Size, RasterError> {
     let size = drawing.size(width);
     if size.pixels() > MAX_PIXELS {
-        return Err(RasterError::DrawnTooLarge {
-            source: source.to_owned(),
-            size,
-        });
+        return Err(drawn_too_large(source, drawing, size));
     }
     Ok(size)
+}
+
+fn drawn_too_large(source: &str, drawing: &Drawing, size: Size) -> RasterError {
+    let width = NonZeroU32::new(size.within(LARGEST_GIF).width);
+    RasterError::DrawnTooLarge {
+        source: source.to_owned(),
+        size,
+        width: width.filter(|width| drawing.size(Some(*width)).pixels() <= MAX_PIXELS),
+    }
 }
 
 fn film_size(source: &str, bytes: &[u8]) -> Result<(Size, Motion), RasterError> {
@@ -269,10 +275,7 @@ pub(crate) fn picture(
         }
         Stored::Svg(drawing) => drawing
             .draw(header.size)
-            .ok_or_else(|| RasterError::DrawnTooLarge {
-                source: source.to_owned(),
-                size: header.size,
-            })?
+            .ok_or_else(|| drawn_too_large(source, drawing, header.size))?
             .into(),
         Stored::Coded(codec) => {
             let (mut decoder, _) = decoder(source, *codec, Cursor::new(bytes))?;

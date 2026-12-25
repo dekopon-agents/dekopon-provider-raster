@@ -516,9 +516,9 @@ fn an_svg_with_a_mistake_or_a_huge_canvas_is_refused_in_one_line() {
 }
 
 #[test]
-fn an_svg_that_names_an_outside_picture_is_drawn_without_it_and_stderr_says_so() {
+fn an_svg_that_names_an_outside_picture_is_drawn_without_it_and_stderr_says_only_that() {
     let chart = pictures::chart("Arial");
-    let logo = "<image href=\"https://example.com/logo.png\" width=\"800\" height=\"450\"/></svg>";
+    let logo = "<image href=\"https://example.com/logo.png?token=SECRET\" width=\"800\" height=\"450\"/></svg>";
     let linked = chart.replace("</svg>", logo);
     let plain = run("convert chat-asset:1", &[chart.as_bytes()]);
     let answer = run("convert chat-asset:1", &[linked.as_bytes()]);
@@ -527,7 +527,11 @@ fn an_svg_that_names_an_outside_picture_is_drawn_without_it_and_stderr_says_so()
     let line = plain.text.trim_end();
     let line = format!("{line}, without what the SVG links to outside itself\n");
     assert_eq!(answer.text, line);
-    let says = "chat-asset:1 is drawn without what it links to, because raster opens nothing outside an SVG: https://example.com/logo.png. A picture shows if it is inside the SVG, as a data: link\n";
+    // The link is a secret when it is signed, so no part of it is printed.
+    let last = linked.lines().count();
+    let says = format!(
+        "chat-asset:1 is drawn without what it links to, because raster opens nothing outside an SVG: 1 link, in the tag on line {last}. A picture shows if it is inside the SVG, as a data: link\n"
+    );
     assert_eq!(answer.aside, says);
     let command = "convert chat-asset:1";
     let first = replay(command, &[linked.as_bytes()], Some(Vec::new()));

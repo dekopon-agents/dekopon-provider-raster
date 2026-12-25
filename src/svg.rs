@@ -5,7 +5,7 @@ use resvg::{
     tiny_skia::{Pixmap, Transform},
     usvg::{
         self, Font, FontData, FontKey, FontResolver, ImageHrefResolver, Options, Resolvers, Tree,
-        roxmltree::{Document, Error as XmlError, ParsingOptions, TextPos},
+        roxmltree::{Attribute, Document, Error as XmlError, Node, ParsingOptions, TextPos},
     },
 };
 use std::num::NonZeroU32;
@@ -16,9 +16,6 @@ const FONT: &[u8] = include_bytes!("../fonts/LiberationSans-Regular.ttf");
 /// Elements within elements. Each level takes some of the call stack, and usvg's own limit of 1024
 /// is more than a component has room for.
 const MAX_DEPTH: u32 = 200;
-/// Of the links that were skipped, enough to find them all in the file.
-const NAMED_LINKS: usize = 3;
-const NAMED_LETTERS: usize = 80;
 
 /// The built-in font, whatever font a label asks for.
 struct OneFont;
@@ -41,7 +38,7 @@ impl FontResolver for OneFont {
 #[derive(Debug)]
 pub(crate) struct Drawing {
     tree: Tree,
-    outside: Vec<String>,
+    outside: Option<Outside>,
 }
 
 impl Drawing {
@@ -127,25 +124,15 @@ impl Drawing {
         RgbaImage::from_raw(size.width, size.height, canvas.take_demultiplied())
     }
 
-    /// Says which links were skipped, if there were any.
+    /// Says how many links were skipped and where they begin, if there were any.
     pub(crate) fn skipped(&self, source: &str) -> Option<String> {
-        if self.outside.is_empty() {
-            return None;
-        }
-        let named = self.outside.iter().take(NAMED_LINKS).map(|link| {
-            let short: String = link.chars().take(NAMED_LETTERS).collect();
-            if short.len() < link.len() {
-                format!("{short}...")
-            } else {
-                short
-            }
-        });
-        let mut named = named.collect::<Vec<_>>().join(", ");
-        if let more @ 1.. = self.outside.len().saturating_sub(NAMED_LINKS) {
-            named += &format!(" and {more} more");
-        }
+        let Outside { links, line } = self.outside?;
+        let links = match links {
+            1 => format!("1 link, in the tag on line {line}"),
+            links => format!("{links} links, the first in the tag on line {line}"),
+        };
         Some(format!(
-            "{source} is drawn without what it links to, because raster opens nothing outside an SVG: {named}. A picture shows if it is inside the SVG, as a data: link"
+            "{source} is drawn without what it links to, because raster opens nothing outside an SVG: {links}. A picture shows if it is inside the SVG, as a data: link"
         ))
     }
 }
@@ -163,7 +150,8 @@ pub(crate) fn is_svg(bytes: &[u8]) -> bool {
             break;
         };
         let Some(at) = rest.windows(end.len()).position(|part| part == end) else {
-            return false;
+            // The mistake is named better by the parser than by "not a picture".
+            return rest.windows(4).any(|part| part == b"<svg");
         };
         rest = &rest[at + end.len()..];
     }
@@ -177,52 +165,79 @@ pub(crate) fn is_svg(bytes: &[u8]) -> bool {
     name.rsplit(|byte| *byte == b':').next() == Some(b"svg")
 }
 
-/// What the file links to outside itself, once each: pictures, parts of other files, styles and
-/// fonts.
-fn outside(document: &Document) -> Vec<String> {
-    let mut links: Vec<String> = Vec::new();
+/// What was left out because it is outside the file. A link can hold a password or a token, so
+/// nothing here has its text.
+#[derive(Clone, Copy, Debug)]
+struct Outside {
+    links: usize,
+    /// Where the tag with the first one starts.
+    line: u32,
+}
+
+/// Links to pictures, parts of other files, styles and fonts.
+fn outside(document: &Document) -> Option<Outside> {
+    let mut found: Option<Outside> = None;
     for node in document.descendants() {
-        // Nobody can click on a picture, so an `a` loses nothing.
-        let shown = node.tag_name().name() != "a";
-        let hrefs = node
-            .attributes()
-            .filter(|attribute| shown && attribute.name() == "href")
-            .map(|attribute| attribute.value());
-        let styled = node
-            .parent()
-            .filter(|parent| node.is_text() && parent.tag_name().name() == "style")
-            .and_then(|_| node.text());
-        let styles = node.attributes().map(|attribute| attribute.value());
-        for link in hrefs.chain(styles.chain(styled).flat_map(style_links)) {
-            let link = link.split_whitespace().collect::<Vec<_>>().join(" ");
-            let inside = link.is_empty() || link.starts_with('#') || starts_data(&link);
-            if !inside && !links.contains(&link) {
-                links.push(link);
-            }
+        let (tag, links) = if let Some(style) = node.text().filter(|_| in_style(&node)) {
+            (node.parent().unwrap_or(node), style_links(style))
+        } else if node.pi().is_some_and(|pi| pi.target == "xml-stylesheet") {
+            (node, 1)
+        } else {
+            (
+                node,
+                node.attributes().map(|own| links_of(&node, &own)).sum(),
+            )
+        };
+        if links > 0 {
+            let line = || document.text_pos_at(tag.range().start).row;
+            found
+                .get_or_insert_with(|| Outside {
+                    links: 0,
+                    line: line(),
+                })
+                .links += links;
         }
     }
-    links
+    found
 }
 
-fn starts_data(link: &str) -> bool {
-    link.get(..5)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+fn in_style(node: &Node) -> bool {
+    let parent = node.parent().filter(|_| node.is_text());
+    parent.is_some_and(|parent| parent.tag_name().name() == "style")
 }
 
-/// `url(...)`, and `@import` with only a name in quotes.
-fn style_links(style: &str) -> impl Iterator<Item = &str> {
+fn links_of(node: &Node, attribute: &Attribute) -> usize {
+    if attribute.name() != "href" {
+        return style_links(attribute.value());
+    }
+    // Nobody can click on a picture, so an `a` loses nothing.
+    let shown = node.tag_name().name() != "a";
+    usize::from(shown && is_outside(attribute.value()))
+}
+
+fn is_outside(link: &str) -> bool {
+    let link = link.trim();
+    let data = link
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
+    !(link.is_empty() || link.starts_with('#') || data)
+}
+
+/// Counts `url(...)`, and `@import` with only a name in quotes.
+fn style_links(style: &str) -> usize {
     let quotes = ['"', '\''];
+    let style = style.to_ascii_lowercase();
     let urls = style
         .split("url(")
         .skip(1)
         .filter_map(|rest| rest.split(')').next())
-        .map(move |url| url.trim().trim_matches(quotes));
+        .map(|url| url.trim().trim_matches(quotes));
     let imports = style
         .split("@import")
         .skip(1)
-        .filter_map(move |rest| rest.trim_start().strip_prefix(quotes))
-        .filter_map(move |rest| rest.split(quotes).next());
-    urls.chain(imports)
+        .filter_map(|rest| rest.trim_start().strip_prefix(quotes))
+        .filter_map(|rest| rest.split(quotes).next());
+    urls.chain(imports).filter(|link| is_outside(link)).count()
 }
 
 /// The place just after a text, counted as an editor counts.

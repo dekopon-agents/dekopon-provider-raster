@@ -225,7 +225,8 @@ fn a_file_raster_cannot_read_says_what_to_do_instead() {
         b"\0\0\0\x18ftypisom",
         b"\0\0\0\0ftyp",
         b"<!DOCTYPE html><html><svg/></html>",
-        b"<!-- <svg/>",
+        b"<!-- none -->",
+        b"<?xml version='1.0'><html/>",
         b"svg",
         b"",
     ] {
@@ -1181,6 +1182,14 @@ fn a_mistake_in_an_svg_is_named_with_its_line_and_column() {
             b"<!-- none -->\n<svg width='0' height='5'/>".to_vec(),
             says(2, 1, "SVG has an invalid size"),
         ),
+        (
+            b"<?xml version='1.0'>\n<svg width='5' height='5'/>".to_vec(),
+            says(1, 20, "expected a whitespace not '>'"),
+        ),
+        (
+            b"<!-- a chart\n<svg width='5' height='5'/>".to_vec(),
+            says(2, 28, "expected '-->'"),
+        ),
     ] {
         for verb in ["convert", "gif"] {
             assert_eq!(refusal(&format!("{verb} chat-asset:1"), &[&file]), refused);
@@ -1242,10 +1251,18 @@ fn an_svg_that_asks_for_too_many_pixels_is_refused_with_a_width_that_works() {
         let (_, advice) = refusal.split_once("smaller: raster ").expect("advice");
         assert!(raster(advice, &[file.as_bytes()]).is_ok(), "{advice}");
     }
+    // Even one pixel wide it is too much.
+    let narrow = b"<svg width='1' height='60000000'/>";
+    for line in ["convert chat-asset:1", "convert chat-asset:1 --width 1"] {
+        assert_eq!(
+            refusal(line, &[narrow]),
+            "chat-asset:1 is an SVG that would be 1x60000000, 60 million pixels, and raster draws up to 50 million. No --width makes it fit: give the SVG a smaller width or height and attach it again."
+        );
+    }
 }
 
 #[test]
-fn what_an_svg_links_to_outside_itself_is_left_out_and_named() {
+fn what_an_svg_links_to_outside_itself_is_left_out_and_counted() {
     let folder = tempfile::tempdir().expect("a folder");
     let red = pictures::png(&RgbImage::from_pixel(40, 40, Rgb([250, 0, 0])));
     let file = folder.path().join("red.png");
@@ -1254,53 +1271,91 @@ fn what_an_svg_links_to_outside_itself_is_left_out_and_named() {
     let bar = "<rect width='50' height='50' fill='blue'/>";
     let (plain, made) = drawn("convert chat-asset:1", &svg(bar));
     assert!(made.skipped.is_empty(), "{:?}", made.skipped);
-    for (inside, named) in [
+    let one = "1 link, in the tag on line 3";
+    let two = "2 links, the first in the tag on line 3";
+    for (inside, found) in [
         (
             format!("<image href='{file}' width='90' height='90'/>"),
-            file,
+            one,
         ),
         (
             "<image xlink:href='https://example.com/a.png' width='90' height='90'/>".into(),
-            "https://example.com/a.png",
+            one,
         ),
-        ("<use href='icons.svg#sun'/>".into(), "icons.svg#sun"),
         (
-            "<style>@import url( 'https://example.com/css?family=A' );</style>".into(),
-            "https://example.com/css?family=A",
+            "<use href='icons.svg#sun'/>\n<use href='b.svg#sun'/>".into(),
+            two,
+        ),
+        (
+            "<style>\n@import url( 'https://example.com/css?family=A' );</style>".into(),
+            one,
         ),
         (
             "<style><![CDATA[ @import \"a.css\"; ]]></style>".into(),
-            "a.css",
+            one,
         ),
         (
-            "<style>@font-face { font-family: A; src: url(a.woff2) }</style>".into(),
-            "a.woff2",
+            "<style>@font-face { font-family: A; src: url(a.woff2), URL(a.ttf) }</style>".into(),
+            two,
         ),
-        ("<g style='mask: url(\"b.svg#m\")'/>".into(), "b.svg#m"),
+        ("<g style='mask: url(\"b.svg#m\")'/>".into(), one),
     ] {
-        let (picture, made) = drawn("convert chat-asset:1", &svg(&format!("{bar}{inside}")));
+        let (picture, made) = drawn("convert chat-asset:1", &svg(&format!("{bar}\n{inside}")));
         assert!(picture == plain, "{inside} changed the picture");
         let says = format!(
-            "chat-asset:1 is drawn without what it links to, because raster opens nothing outside an SVG: {named}. A picture shows if it is inside the SVG, as a data: link"
+            "chat-asset:1 is drawn without what it links to, because raster opens nothing outside an SVG: {found}. A picture shows if it is inside the SVG, as a data: link"
         );
         assert_eq!(made.skipped, [says]);
         let says = ", without what the SVG links to outside itself";
         assert!(made.line.ends_with(says), "{}", made.line);
     }
-    let many: String = (1..=5)
-        .chain(1..=5)
-        .map(|number| format!("<image href='{number}{}.png'/>", "é".repeat(90)))
-        .collect();
-    let (_, made) = drawn("gif chat-asset:1", &svg(&many));
-    let short = |number: u32| format!("{number}{}...", "é".repeat(79));
-    let named = format!(": {}, {}, {} and 2 more. A", short(1), short(2), short(3));
-    assert!(made.skipped[0].contains(&named), "{:?}", made.skipped);
-    let says = ", without what the SVG links to outside itself";
-    assert!(made.line.ends_with(says), "{}", made.line);
+    let styled = format!("<?xml-stylesheet href='a.css'?>\n{}", svg(bar));
+    let (_, made) = drawn("gif chat-asset:1", &styled);
+    assert!(
+        made.skipped[0].contains(": 1 link, in the tag on line 1. "),
+        "{made:?}"
+    );
+}
+
+/// A signed link is a password, and what a command prints is kept in more places than the file.
+#[test]
+fn no_part_of_a_link_in_an_svg_is_printed() {
+    let link = "sftp://user:SECRET@files.example/SECRET/a.png?token=SECRET#SECRET";
+    for inside in [
+        format!("<image href='{link}'/>"),
+        format!("<image xlink:href='{link}'/>"),
+        format!("<use href='{link}'/>"),
+        format!("<rect fill='url({link})' width='9' height='9'/>"),
+        format!("<style>@import '{link}'; @font-face {{ src: url({link}) }}</style>"),
+    ] {
+        let linked = svg(&inside);
+        // The last two are refused, one for its size and one for a mistake after the link.
+        let huge = linked.replace("width='200'", "width='900000'");
+        let broken = linked.replace("</svg>", "");
+        let mut printed = Vec::new();
+        for file in [&linked, &huge, &broken] {
+            match identify("chat-asset:1", file.clone().into_bytes()) {
+                Ok((line, skipped)) => printed.extend([line, skipped.concat()]),
+                Err(refusal) => printed.push(refusal.to_string()),
+            }
+            for line in ["convert chat-asset:1", "gif chat-asset:1"] {
+                match raster(line, &[file.as_bytes()]) {
+                    Ok(made) => printed.extend([made.line, made.skipped.concat()]),
+                    Err(refusal) => printed.push(refusal.to_string()),
+                }
+            }
+        }
+        assert_eq!(printed.len(), 3 * 2 + 6);
+        for text in printed {
+            for part in ["SECRET", "sftp", "files.example", "a.png"] {
+                assert!(!text.contains(part), "{inside}: {text}");
+            }
+        }
+    }
 }
 
 #[test]
-fn what_an_svg_has_inside_is_drawn_and_not_named() {
+fn what_an_svg_has_inside_is_drawn_and_not_counted() {
     let red = pictures::png(&RgbImage::from_pixel(40, 40, Rgb([250, 0, 0])));
     let red: String = red.iter().map(|byte| format!("%{byte:02X}")).collect();
     let inside = format!(
@@ -1310,6 +1365,23 @@ fn what_an_svg_has_inside_is_drawn_and_not_named() {
     let seen = [(25, 25), (120, 20), (80, 80)].map(|(x, y)| picture.get_pixel(x, y).0);
     assert_eq!(seen, [[0, 255, 0], [250, 0, 0], [0, 0, 0]]);
     assert!(made.skipped.is_empty(), "{:?}", made.skipped);
+}
+
+/// If the drawing library learns one of these, the help can lose a sentence.
+#[test]
+fn a_css_variable_is_black_and_a_foreign_object_is_left_out_as_the_help_says() {
+    let page = printed("convert --help");
+    let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    let says = "Write each colour out, because var() comes out black, and labels as <text>, because <foreignObject> is left out.";
+    assert!(page.contains(says), "{page}");
+    let inside = "<style>:root { --c: red }</style><rect width='50' height='50' fill='var(--c)'/><foreignObject x='50' width='150' height='100'><p xmlns='http://www.w3.org/1999/xhtml'>North</p></foreignObject>";
+    let (picture, _) = drawn("convert chat-asset:1 --background white", &svg(inside));
+    assert_eq!(picture.get_pixel(25, 25).0, [0; 3]);
+    assert!(
+        picture
+            .enumerate_pixels()
+            .all(|(x, y, seen)| (x < 50 && y < 50) || seen.0 == [255; 3])
+    );
 }
 
 #[test]
