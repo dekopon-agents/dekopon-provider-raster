@@ -1,13 +1,13 @@
 //! Every way a command fails. Each says what to type next, where something can be typed.
 use crate::{
-    MAX_GIF_FRAMES, MAX_GIF_PIXELS, MAX_INPUT_BYTES, SMALLEST_CELL, STILL_FRAMES,
+    MAX_GIF_FRAMES, MAX_GIF_PIXELS, MAX_INPUT_BYTES, MAX_PIXELS, SMALLEST_CELL, STILL_FRAMES,
     options::{Crop, Grid, Size, millions, round_weight, weight},
 };
 use dekopon_provider_sdk::{
     asset::AssetError,
     provider::{Code, Failure},
 };
-use std::{fmt, io};
+use std::{fmt, io, num::NonZeroU32};
 
 /// Why there is nothing to make a video of.
 #[derive(Clone, Copy, Debug)]
@@ -42,6 +42,25 @@ pub enum RasterError {
         source: String,
         size: Size,
         most: u64,
+    },
+    /// Not well-formed, or without a size. It is read to `line` and `column`.
+    SvgMistake {
+        source: String,
+        cause: String,
+        line: u32,
+        column: u32,
+    },
+    /// An SVG, at its own size or at the `--width` asked for. `width` is one that fits, which an
+    /// SVG of an extreme shape has none of.
+    DrawnTooLarge {
+        source: String,
+        size: Size,
+        width: Option<NonZeroU32>,
+    },
+    /// `--width` was given for a picture that has pixels already. `bounds` has that width.
+    WidthOfPixels {
+        source: String,
+        bounds: Size,
     },
     CropOutside {
         source: String,
@@ -107,7 +126,7 @@ impl fmt::Display for RasterError {
             ),
             Self::NotAPicture { source } => write!(
                 f,
-                "{source} is not a JPEG, PNG, WebP or GIF, and raster reads only those. Ask for it as a JPEG or PNG."
+                "{source} is not a JPEG, PNG, WebP, GIF or SVG, and raster reads only those. Ask for it as a JPEG or PNG."
             ),
             Self::Damaged { source, cause } => write!(
                 f,
@@ -118,11 +137,45 @@ impl fmt::Display for RasterError {
                 "{source} is {size}, {} pixels, and raster reads up to {}{}. Ask for a smaller copy of it.",
                 millions(size.pixels()),
                 millions(*most),
-                if *most < crate::MAX_PIXELS {
+                if *most < MAX_PIXELS {
                     " with 16 bits a colour"
                 } else {
                     ""
                 }
+            ),
+            Self::SvgMistake {
+                source,
+                cause,
+                line,
+                column,
+            } => write!(
+                f,
+                "{source} is an SVG with a mistake at line {line}, column {column}: {cause}. Fix it there and attach it again."
+            ),
+            Self::DrawnTooLarge {
+                source,
+                size,
+                width,
+            } => {
+                write!(
+                    f,
+                    "{source} is an SVG that would be {size}, {} pixels, and raster draws up to {}. ",
+                    millions(size.pixels()),
+                    millions(MAX_PIXELS)
+                )?;
+                match width {
+                    Some(width) => write!(
+                        f,
+                        "Draw it smaller: raster convert {source} --width {width}"
+                    ),
+                    None => f.write_str(
+                        "No --width makes it fit: give the SVG a smaller width or height and attach it again.",
+                    ),
+                }
+            }
+            Self::WidthOfPixels { source, bounds } => write!(
+                f,
+                "--width is for an SVG, and {source} is none. Make it smaller instead: raster convert {source} --resize {bounds}"
             ),
             Self::CropOutside { source, crop, size } => write!(
                 f,
@@ -204,8 +257,10 @@ impl Failure for RasterError {
             Self::Broker(error) => error.code.as_str(),
             Self::TooHeavy { .. } => "input-limit",
             Self::Heic { .. } | Self::NotAPicture { .. } => "unsupported-format",
-            Self::Damaged { .. } => "damaged-picture",
+            Self::Damaged { .. } | Self::SvgMistake { .. } => "damaged-picture",
+            Self::WidthOfPixels { .. } => "width-of-pixels",
             Self::TooManyPixels { .. }
+            | Self::DrawnTooLarge { .. }
             | Self::GifTooLong { .. }
             | Self::TooManyFramesTogether { .. }
             | Self::TooManyPixelsTogether { .. } => "pixel-limit",

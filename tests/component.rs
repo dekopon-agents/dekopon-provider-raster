@@ -114,9 +114,9 @@ fn a_sideways_photo_comes_out_upright_without_its_metadata_and_is_made_once() {
     assert!(second.files.is_empty(), "made again: {}", second.text);
     assert!(second.text.starts_with(&first.text), "{}", second.text);
     assert!(
-        second.text.contains("chat-asset:9 reused"),
+        second.aside.contains("chat-asset:9 reused"),
         "{}",
-        second.text
+        second.aside
     );
     let other = replay(
         "convert chat-asset:1 --resize 50x50",
@@ -481,4 +481,100 @@ fn a_large_see_through_gif_becomes_a_smaller_video_within_the_live_limits() {
     assert!(answer.files[0].1.len() <= 1_000_000, "{}", answer.text);
     let corner = video.frames[0].0[(2, 2)];
     assert!(corner.0.iter().all(|level| *level < 12), "{corner:?}");
+}
+
+#[test]
+fn a_chart_becomes_a_png_with_every_label_within_the_live_limits() {
+    let chart = pictures::chart("Helvetica, Arial, sans-serif");
+    let answer = run("convert chat-asset:1 --format png", &[chart.as_bytes()]);
+    within_limits(&answer);
+    assert!(answer.text.starts_with("800x450, PNG, ") && answer.aside.is_empty());
+    pictures::assert_every_label(&picture(&answer).into_rgb8());
+
+    // As much as raster draws at once.
+    let answer = run("convert chat-asset:1 --width 9450", &[chart.as_bytes()]);
+    within_limits(&answer);
+    assert_eq!(size(&answer), (9450, 5316));
+}
+
+#[test]
+fn an_svg_with_a_mistake_or_a_huge_canvas_is_refused_in_one_line() {
+    let wrong = pictures::chart("Arial").replace("R&amp;D", "R&D");
+    let refused = run("convert chat-asset:1 --format png", &[wrong.as_bytes()]);
+    assert!(refused.failed && refused.files.is_empty());
+    assert_eq!(
+        refused.text,
+        "chat-asset:1 is an SVG with a mistake at line 28, column 24: malformed entity reference. Fix it there and attach it again.\n"
+    );
+    for size in ["width='90000' height='60000'", "width='1e38' height='1e38'"] {
+        let huge = format!("<svg {size}><circle r='9'/></svg>");
+        let refused = run("convert chat-asset:1", &[huge.as_bytes()]);
+        assert!(refused.failed && refused.files.is_empty());
+        let says = "raster draws up to 50 million. Draw it smaller: raster convert chat-asset:1 --width 2000\n";
+        assert!(refused.text.ends_with(says), "{}", refused.text);
+    }
+}
+
+#[test]
+fn an_svg_that_names_an_outside_picture_is_drawn_without_it_and_stderr_says_only_that() {
+    let chart = pictures::chart("Arial");
+    let logo = "<image href=\"https://example.com/logo.png?token=SECRET\" width=\"800\" height=\"450\"/></svg>";
+    let linked = chart.replace("</svg>", logo);
+    let plain = run("convert chat-asset:1", &[chart.as_bytes()]);
+    let answer = run("convert chat-asset:1", &[linked.as_bytes()]);
+    within_limits(&answer);
+    assert!(answer.files == plain.files, "the same picture");
+    let line = plain.text.trim_end();
+    let line = format!("{line}, without what the SVG links to outside itself\n");
+    assert_eq!(answer.text, line);
+    // The link is a secret when it is signed, so no part of it is printed.
+    let last = linked.lines().count();
+    let says = format!(
+        "chat-asset:1 is drawn without what it links to, because raster opens nothing outside an SVG: 1 link, in the tag on line {last}. A picture shows if it is inside the SVG, as a data: link\n"
+    );
+    assert_eq!(answer.aside, says);
+    let command = "convert chat-asset:1";
+    let first = replay(command, &[linked.as_bytes()], Some(Vec::new()));
+    let earlier = first.derived.expect("a result to reuse");
+    let again = replay(command, &[linked.as_bytes()], Some(vec![earlier]));
+    assert!(again.files.is_empty(), "made again: {}", again.text);
+    // Its stderr is not kept, so the answer has to say it.
+    assert!(again.text.starts_with(&line), "{}", again.text);
+    assert_eq!(
+        run("identify chat-asset:1", &[linked.as_bytes()]).aside,
+        says
+    );
+}
+
+#[test]
+fn a_deep_svg_is_drawn_or_refused_and_never_kills_the_call() {
+    // What takes the most of the call stack at each level.
+    let layers = [
+        ("<g opacity='.99'>", "</g>"),
+        (
+            "<g clip-path='url(#c)' mask='url(#m)' filter='url(#f)'>",
+            "</g>",
+        ),
+        ("<svg width='90' height='90' viewBox='0 0 91 91'>", "</svg>"),
+        ("<switch>", "</switch>"),
+    ];
+    for (open, close) in layers {
+        for (depth, drawn) in [(190, true), (300, false), (20_000, false)] {
+            let deep = format!(
+                "<svg width='90' height='90'><clipPath id='c'><rect width='80' height='80'/></clipPath><mask id='m'><rect width='80' height='80' fill='white'/></mask><filter id='f'><feOffset dx='0'/></filter>{}<rect width='9' height='9'/>{}</svg>",
+                open.repeat(depth),
+                close.repeat(depth)
+            );
+            let answer = run("convert chat-asset:1", &[deep.as_bytes()]);
+            if drawn {
+                within_limits(&answer);
+                assert_eq!(size(&answer), (90, 90));
+            } else {
+                assert_eq!(
+                    answer.text,
+                    "chat-asset:1 is an SVG with a mistake at line 1, column 1: its elements are more than 200 deep in one another. Fix it there and attach it again.\n"
+                );
+            }
+        }
+    }
 }

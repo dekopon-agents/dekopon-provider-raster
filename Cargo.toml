@@ -20,6 +20,8 @@ color_quant = "=1.1.0"
 fast_image_resize = { version = "=6.2.0", default-features = false, features = ["image"] }
 gif = "=0.14.2"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+# Without a font database: `src/svg.rs` has the only font.
+resvg = { version = "=0.51.0", default-features = false, features = ["raster-images", "text"] }
 # Without `asm`, which is `unsafe`.
 rusty_h264-common = { version = "=1.0.0", default-features = false, features = ["std"] }
 rusty_h264-encoder = { version = "=1.0.0", default-features = false, features = ["std"] }
@@ -72,8 +74,11 @@ image = { opt-level = 3 }
 image-webp = { opt-level = 3 }
 miniz_oxide = { opt-level = 3 }
 png = { opt-level = 3 }
+resvg = { opt-level = 3 }
 rusty_h264-common = { opt-level = 3 }
 rusty_h264-decoder = { opt-level = 3 }
 rusty_h264-encoder = { opt-level = 3 }
+tiny-skia = { opt-level = 3 }
+tiny-skia-path = { opt-level = 3 }
 weezl = { opt-level = 3 }
 zune-jpeg = { opt-level = 3 }
