@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
+- Release from main, without a pull request (#6)
+
 ## [0.2.0] - 2026-12-25
 
 - `raster gif --grid 3x3` cuts one picture of nine frames into a GIF.
