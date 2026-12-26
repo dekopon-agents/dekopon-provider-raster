@@ -1,15 +1,17 @@
 //! Reads a picture upright, and a GIF frame by frame.
 use crate::{
     LARGEST_GIF, MAX_GIF_FRAMES, MAX_GIF_PIXELS, MAX_PIXELS, RasterError,
+    error::Reading,
     options::{Crop, Grid, Size},
     svg::{self, Drawing},
 };
 use gif::{ColorOutput, DecodeOptions, DisposalMethod, MemoryLimit};
 use image::{
-    DynamicImage, ImageDecoder, ImageFormat, Rgba, RgbaImage,
+    DynamicImage, GrayImage, ImageDecoder, ImageFormat, RgbImage, Rgba, RgbaImage,
     codecs::{jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder},
     metadata::Orientation,
 };
+use jpeg_decoder::{CodingProcess, ImageInfo, PixelFormat};
 use std::{
     fmt,
     io::{BufRead, Cursor, Seek},
@@ -53,6 +55,7 @@ pub(crate) struct Header {
     pub(crate) stored: Stored,
     /// As people see it, with the photo's turn applied. An SVG is drawn at this size.
     pub(crate) size: Size,
+    pub(crate) reading: Reading,
     pub(crate) motion: Motion,
 }
 
@@ -91,9 +94,10 @@ impl Header {
         width: Option<NonZeroU32>,
     ) -> Result<Self, RasterError> {
         let stored = stored(source, bytes)?;
-        let (size, motion) = match &stored {
-            Stored::Svg(drawing) => (drawn_size(source, drawing, width)?, Motion::Still),
-            Stored::Gif => film_size(source, bytes)?,
+        let whole = |(size, motion)| (size, motion, Reading::Whole);
+        let (size, motion, reading) = match &stored {
+            Stored::Svg(drawing) => whole((drawn_size(source, drawing, width)?, Motion::Still)),
+            Stored::Gif => whole(film_size(source, bytes)?),
             Stored::Coded(codec) => coded_size(source, *codec, bytes)?,
         };
         if let Some(width) = width.filter(|_| !matches!(stored, Stored::Svg(_))) {
@@ -105,6 +109,7 @@ impl Header {
         Ok(Self {
             stored,
             size,
+            reading,
             motion,
         })
     }
@@ -136,7 +141,7 @@ fn film_size(source: &str, bytes: &[u8]) -> Result<(Size, Motion), RasterError> 
     options.skip_frame_decoding(true);
     let mut decoder = options.read_info(bytes).map_err(damaged(source))?;
     let size = Size::new(decoder.width().into(), decoder.height().into());
-    fits(source, size, 1)?;
+    fits(source, size, Reading::Whole)?;
     let (mut frames, mut centis) = (0, 0);
     while let Some(frame) = decoder.next_frame_info().map_err(damaged(source))? {
         frames += 1;
@@ -149,7 +154,11 @@ fn film_size(source: &str, bytes: &[u8]) -> Result<(Size, Motion), RasterError> 
     }
 }
 
-fn coded_size(source: &str, codec: Codec, bytes: &[u8]) -> Result<(Size, Motion), RasterError> {
+fn coded_size(
+    source: &str,
+    codec: Codec,
+    bytes: &[u8],
+) -> Result<(Size, Motion, Reading), RasterError> {
     let (mut decoder, motion) = decoder(source, codec, Cursor::new(bytes))?;
     let turn = decoder.orientation().map_err(damaged(source))?;
     let (width, height) = decoder.dimensions();
@@ -165,8 +174,51 @@ fn coded_size(source: &str, codec: Codec, bytes: &[u8]) -> Result<(Size, Motion)
     } else {
         Size::new(width, height)
     };
-    fits(source, size, decoder.color_type().bytes_per_pixel())?;
-    Ok((size, motion))
+    let reading = match (codec, decoder.color_type().bytes_per_pixel()) {
+        (Codec::Jpeg, _) if size.pixels() > MAX_PIXELS => {
+            let (_, info) = large_jpeg(source, bytes)?;
+            match (info.coding_process, info.pixel_format) {
+                (CodingProcess::DctSequential, PixelFormat::RGB24 | PixelFormat::L8) => {
+                    Reading::Halved
+                }
+                _ => Reading::WholeJpeg,
+            }
+        }
+        (_, bytes @ 5..) => Reading::Deep(bytes),
+        _ => Reading::Whole,
+    };
+    fits(source, size, reading)?;
+    Ok((size, motion, reading))
+}
+
+/// A decoder that can halve a JPEG, which `image` has none of. It has read as far as the size.
+fn large_jpeg<'a>(
+    source: &str,
+    bytes: &'a [u8],
+) -> Result<(jpeg_decoder::Decoder<&'a [u8]>, ImageInfo), RasterError> {
+    let mut decoder = jpeg_decoder::Decoder::new(bytes);
+    decoder.read_info().map_err(damaged(source))?;
+    let info = decoder.info();
+    let info = info.ok_or_else(|| damaged(source)("it has no size"))?;
+    Ok((decoder, info))
+}
+
+/// The JPEG as it is stored, at half its size. The format allows that without ever holding the
+/// whole picture.
+fn halved(source: &str, bytes: &[u8]) -> Result<DynamicImage, RasterError> {
+    let (mut decoder, info) = large_jpeg(source, bytes)?;
+    let (width, height) = decoder
+        .scale(info.width.div_ceil(2), info.height.div_ceil(2))
+        .map_err(damaged(source))?;
+    let pixels = decoder.decode().map_err(damaged(source))?;
+    let (width, height) = (width.into(), height.into());
+    let picture = match info.pixel_format {
+        PixelFormat::RGB24 => RgbImage::from_raw(width, height, pixels).map(DynamicImage::from),
+        PixelFormat::L8 => GrayImage::from_raw(width, height, pixels).map(DynamicImage::from),
+        // `RgbImage` would take their bytes for colours. `Header::read` refuses them.
+        PixelFormat::L16 | PixelFormat::CMYK32 => None,
+    };
+    picture.ok_or_else(|| damaged(source)("its pixels are not all there"))
 }
 
 /// Browsers show a frame with next to no delay for a tenth of a second.
@@ -213,17 +265,15 @@ fn heic(bytes: &[u8]) -> bool {
     brands.iter().any(hevc) && !brands.iter().any(|brand| brand.starts_with(b"avi"))
 }
 
-fn fits(source: &str, size: Size, bytes_per_pixel: u8) -> Result<(), RasterError> {
+fn fits(source: &str, size: Size, reading: Reading) -> Result<(), RasterError> {
     if size.pixels() == 0 {
         return Err(damaged(source)("it has no pixels"));
     }
-    // 16 bits a colour take twice the memory, so fewer of those pixels fit.
-    let most = MAX_PIXELS * 4 / u64::from(bytes_per_pixel.max(4));
-    if size.pixels() > most {
+    if size.pixels() > reading.most() {
         return Err(RasterError::TooManyPixels {
             source: source.to_owned(),
             size,
-            most,
+            reading,
         });
     }
     Ok(())
@@ -260,7 +310,7 @@ fn decoder<'a>(
 }
 
 /// The whole picture, upright, in 8-bit RGB, or RGBA where some of it is see-through. A GIF gives
-/// its first frame.
+/// its first frame, and a JPEG too large to hold comes at half its size.
 pub(crate) fn picture(
     source: &str,
     header: &Header,
@@ -277,6 +327,17 @@ pub(crate) fn picture(
             .draw(header.size)
             .ok_or_else(|| drawn_too_large(source, drawing, header.size))?
             .into(),
+        Stored::Coded(codec) if header.reading == Reading::Halved => {
+            // `image` copies the file, so its decoder goes before the pixels come.
+            let turn = decoder(source, *codec, Cursor::new(bytes.as_slice()))?
+                .0
+                .orientation()
+                .map_err(damaged(source))?;
+            let mut picture = halved(source, &bytes)?;
+            drop(bytes);
+            picture.apply_orientation(turn);
+            picture
+        }
         Stored::Coded(codec) => {
             let (mut decoder, _) = decoder(source, *codec, Cursor::new(bytes))?;
             let turn = decoder.orientation().map_err(damaged(source))?;
@@ -335,16 +396,18 @@ pub(crate) fn without_idle_alpha(picture: DynamicImage) -> DynamicImage {
     }
 }
 
-/// The part of `picture` that `crop` covers, cut at the picture's edge as ImageMagick does.
+/// The part of `picture` that `crop` covers, cut at the picture's edge as ImageMagick does. The
+/// crop counts the pixels of the file, also where `picture` has half of them.
 pub(crate) fn cut(
     source: &str,
+    header: &Header,
     picture: DynamicImage,
     crop: Option<Crop>,
 ) -> Result<DynamicImage, RasterError> {
     let Some(crop) = crop else {
         return Ok(picture);
     };
-    let size = Size::new(picture.width(), picture.height());
+    let size = header.size;
     if Size::new(crop.width, crop.height).pixels() == 0
         || crop.x >= size.width
         || crop.y >= size.height
@@ -355,6 +418,11 @@ pub(crate) fn cut(
             size,
         });
     }
+    let crop = if header.reading == Reading::Halved {
+        crop.halved(size)
+    } else {
+        crop
+    };
     let part = picture.crop_imm(crop.x, crop.y, crop.width, crop.height);
     Ok(without_idle_alpha(part))
 }

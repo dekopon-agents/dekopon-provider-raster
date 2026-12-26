@@ -252,6 +252,69 @@ fn a_48_megapixel_photo_finishes_within_the_live_limits() {
 }
 
 #[test]
+fn a_108_megapixel_photo_of_a_sign_can_be_read_from_its_smaller_copy() {
+    let sign = |width: u32| {
+        let line = format!("convert chat-asset:1 --width {width}");
+        picture(&run(&line, &[pictures::sign().as_bytes()])).into_rgb8()
+    };
+    // The sign is in the middle, and its letters are 150 pixels high.
+    let mut upright = pictures::photo(12000, 9000, 1);
+    image::imageops::replace(&mut upright, &sign(1800), 5100, 3600);
+    let photo = pictures::jpeg(&upright);
+    let turned = pictures::turned_jpeg(&image::imageops::rotate270(&upright), 6);
+    drop(upright);
+    std::thread::scope(|scope| {
+        for file in [&photo, &turned] {
+            let sign = &sign;
+            scope.spawn(move || {
+                let answer = run("convert chat-asset:1 --resize 1600x1600", &[file]);
+                within_limits(&answer);
+                let says = ", resized from 12000x9000\n";
+                assert!(answer.text.ends_with(says), "{}", answer.text);
+                assert_eq!(size(&answer), (1600, 1200));
+                let copy = picture(&answer).into_rgb8();
+                let copied = image::imageops::crop_imm(&copy, 680, 480, 240, 240).to_image();
+                pictures::assert_sign_is_read(&copied, &sign(240));
+            });
+            scope.spawn(move || {
+                let answer = run("convert chat-asset:1 --crop 1800x1800+5100+3600", &[file]);
+                within_limits(&answer);
+                let says = ", cut from 12000x9000 at half its size\n";
+                assert!(answer.text.ends_with(says), "{}", answer.text);
+                pictures::assert_sign_is_read(&picture(&answer).into_rgb8(), &sign(900));
+            });
+            scope.spawn(move || {
+                let answer = run("identify chat-asset:1", &[file]);
+                let says = "JPEG, 12000x9000, ";
+                assert!(answer.text.starts_with(says), "{}", answer.text);
+            });
+        }
+    });
+}
+
+#[test]
+fn a_200_megapixel_photo_finishes_within_the_live_limits() {
+    // Nearly as heavy as a file may be, too.
+    let mut photo = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut photo, 88)
+        .encode_image(&pictures::photo(16384, 12288, 1))
+        .expect("a JPEG");
+    std::thread::scope(|scope| {
+        for (line, expected) in [
+            ("convert chat-asset:1 --resize 1600x1600", (1600, 1200)),
+            ("convert chat-asset:1", (8192, 6144)),
+        ] {
+            let photo = &photo;
+            scope.spawn(move || {
+                let answer = run(line, &[photo]);
+                within_limits(&answer);
+                assert_eq!(size(&answer), expected);
+            });
+        }
+    });
+}
+
+#[test]
 fn five_phone_photos_make_a_gif_within_the_live_limits() {
     let photo = pictures::jpeg(&pictures::photo(4032, 3024, 1));
     let answer = run(
