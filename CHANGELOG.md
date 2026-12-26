@@ -4,6 +4,7 @@
 
 - `raster convert` makes a smaller copy, or cuts a part, of a JPEG of up to 200 megapixels, which it reads at half its size. `raster identify` reads one too.
 - `raster convert` draws an SVG, such as a chart, as a PNG. `--width` sets its size, its labels use one built-in font, and what it links to outside itself is left out, and stderr says how many links that is.
+- `raster gif` with more than five files prints two commands that keep the options it was given, such as `--delay` and `--grid`, and says how to keep the pictures as large as each other when the first GIF is shrunk.
 
 ## [0.2.0] - 2026-12-25
 

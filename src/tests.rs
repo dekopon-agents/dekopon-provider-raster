@@ -750,6 +750,88 @@ fn a_grid_cuts_the_stills_and_a_gif_beside_them_adds_its_frames() {
     );
 }
 
+/// The two commands that the refusal of six files prints, without the word `raster`.
+fn two_commands(options: &str) -> (String, String) {
+    let six = "gif chat-asset:1 chat-asset:2 chat-asset:3 chat-asset:4 chat-asset:5 chat-asset:6";
+    let refused = printed(&format!("{six} {options}"));
+    let (first, second) = refused
+        .split_once("First: raster ")
+        .and_then(|(_, both)| both.split_once(". Then add the rest to that GIF: raster "))
+        .expect("two commands");
+    let (second, _) = second
+        .split_once(". If the first GIF was shrunk, its size is the --resize for the second")
+        .expect("what to do with a GIF that was shrunk");
+    (first.to_owned(), second.to_owned())
+}
+
+#[test]
+fn both_commands_for_six_files_repeat_the_options_that_were_given() {
+    let six = "gif chat-asset:1 chat-asset:2 chat-asset:3 chat-asset:4 chat-asset:5 chat-asset:6";
+    assert_eq!(
+        printed(&format!("{six} --delay 120 --grid 3x3")),
+        "raster gif takes five files at a time. First: raster gif chat-asset:1 chat-asset:2 chat-asset:3 chat-asset:4 chat-asset:5 --delay 120 --grid 3x3. Then add the rest to that GIF: raster gif chat-asset:<the GIF> chat-asset:6 --delay 120 --grid 3x3. If the first GIF was shrunk, its size is the --resize for the second, or it shows smaller than the new pictures"
+    );
+    for (given, repeated) in [
+        ("", ""),
+        ("--delay 120 --grid 3x3", " --delay 120 --grid 3x3"),
+        (
+            "--max-bytes 2.5MB --resize 640x480",
+            " --resize 640x480 --max-bytes 2500000",
+        ),
+    ] {
+        let (first, second) = two_commands(given);
+        assert_eq!(
+            first,
+            format!(
+                "gif chat-asset:1 chat-asset:2 chat-asset:3 chat-asset:4 chat-asset:5{repeated}"
+            )
+        );
+        assert_eq!(
+            second,
+            format!("gif chat-asset:<the GIF> chat-asset:6{repeated}")
+        );
+    }
+}
+
+#[test]
+fn the_two_commands_for_six_files_make_the_gif_the_one_asked_for() {
+    let sheet = pictures::png(&pictures::sheet((1200, 240), (3, 3), 0));
+    let mut files = vec![sheet; 6];
+    let (first, second) = two_commands("--delay 120 --grid 3x3 --max-bytes 5MB");
+    let slices: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let made = raster(&first, &slices).expect("the first GIF");
+    files.push(made.bytes);
+    let slices: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let made = raster(&second.replace("<the GIF>", "7"), &slices).expect("the whole GIF");
+    assert_eq!(size_of(&made), (392, 78));
+    let frames = played(&made);
+    assert_eq!(frames.len(), 6 * 9);
+    assert!(frames.iter().all(|(_, centis)| *centis == 12));
+    frames.chunks(9).for_each(are_the_cells);
+}
+
+#[test]
+fn the_size_of_a_first_gif_that_was_shrunk_makes_the_sixth_picture_as_large() {
+    let photo = |seed| pictures::png(&pictures::photo(600, 600, seed));
+    let mut files: Vec<Vec<u8>> = (1..=6).map(photo).collect();
+    let (first, second) = two_commands("--max-bytes 300kB");
+    let slices: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let made = raster(&first, &slices).expect("the first GIF");
+    let (width, height) = size_of(&made);
+    assert!(width < 600, "{}", made.line);
+    files.push(made.bytes);
+    let slices: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let second = second.replace("<the GIF>", "7");
+    let margins = |line: &str| {
+        let frames = played(&raster(line, &slices).expect("the whole GIF"));
+        assert_eq!(frames.len(), 6);
+        let white = |(frame, _): &&(RgbImage, u16)| is_near(frame[(0, 0)], [255; 3]);
+        frames.iter().filter(white).count()
+    };
+    assert_eq!(margins(&second), 5);
+    assert_eq!(margins(&format!("{second} --resize {width}x{height}")), 0);
+}
+
 #[test]
 fn a_grid_too_fine_for_the_picture_is_refused_with_its_size() {
     let small = pictures::png(&RgbImage::new(79, 48));

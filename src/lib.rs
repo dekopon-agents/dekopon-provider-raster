@@ -180,6 +180,29 @@ pub struct GifInput {
     max_bytes: Option<u32>,
 }
 
+impl GifInput {
+    /// The options that were given, as a command line has them after its files.
+    fn options(&self) -> String {
+        // Every field by name, so that a new option can't be forgotten here.
+        let Self {
+            sources: _,
+            delay,
+            grid,
+            resize,
+            max_bytes,
+        } = self;
+        [
+            delay.map(|delay| format!(" --delay {delay}")),
+            grid.map(|grid| format!(" --grid {grid}")),
+            resize.map(|resize| format!(" --resize {resize}")),
+            max_bytes.map(|bytes| format!(" --max-bytes {bytes}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
 /// Provider entry point. Native decoding is for trusted test pictures only.
 pub struct RasterProvider;
 
@@ -201,9 +224,10 @@ impl Provider for RasterProvider {
             Command::Convert(input) => Ok(Proposal::to::<Convert>(input)),
             Command::Gif(input) => match input.sources.split_at_checked(MAX_FILES) {
                 Some((first, rest)) if !rest.is_empty() => Err(Usage::new(format!(
-                    "raster gif takes five files at a time. First: raster gif {}. Then add the rest to that GIF: raster gif chat-asset:<the GIF> {}",
+                    "raster gif takes five files at a time. First: raster gif {}{options}. Then add the rest to that GIF: raster gif chat-asset:<the GIF> {}{options}. If the first GIF was shrunk, its size is the --resize for the second, or it shows smaller than the new pictures",
                     first.join(" "),
-                    rest.join(" ")
+                    rest.join(" "),
+                    options = input.options()
                 ))),
                 _ => Ok(Proposal::to::<Gif>(input)),
             },
