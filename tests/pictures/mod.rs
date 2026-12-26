@@ -36,6 +36,20 @@ pub fn jpeg(picture: &RgbImage) -> Vec<u8> {
     out
 }
 
+/// A JPEG as far as its pixels, of any size and kind: `frame` is the last byte of the marker that
+/// says how it is coded.
+pub fn jpeg_start((width, height): (u16, u16), frame: u8, colours: u8) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xD8, 0xFF, frame, 0, 8 + 3 * colours, 8];
+    out.extend(height.to_be_bytes());
+    out.extend(width.to_be_bytes());
+    out.push(colours);
+    out.extend((1..=colours).flat_map(|colour| [colour, 0x11, 0]));
+    out.extend([0xFF, 0xDA, 0, 6 + 2 * colours, colours]);
+    out.extend((1..=colours).flat_map(|colour| [colour, 0]));
+    out.extend([0, 63, 0]);
+    out
+}
+
 /// A photo as a phone stores it: turned, with a note of where it was taken.
 pub fn turned_jpeg(picture: &RgbImage, turn: u8) -> Vec<u8> {
     let mut exif = b"MM\0*\0\0\0\x08\0\x02".to_vec();
@@ -184,6 +198,49 @@ pub fn ball(x: u32, y: u32, frame: u32) -> u8 {
         return 0xe4;
     }
     (((x / 40 + y / 60) % 8) << 2) as u8 | (noise(x, y, 0) & 1)
+}
+
+/// What `sign` says, a letter or digit to each cell.
+const SIGN: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+/// A square sign of six rows of six letters. Drawn 240 pixels wide, each is 20 pixels high.
+pub fn sign() -> String {
+    let mut svg = "<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240' font-size='28' text-anchor='middle'><rect width='240' height='240' fill='white'/>".to_owned();
+    for (index, letter) in SIGN.chars().enumerate() {
+        let (x, y) = (index % 6 * 40 + 20, index / 6 * 40 + 30);
+        svg += &format!("<text x='{x}' y='{y}'>{letter}</text>");
+    }
+    svg + "</svg>"
+}
+
+/// Reads a sign: each cell is the letter it is least apart from, of those `drawn` at that size.
+pub fn read_sign(sign: &RgbImage, drawn: &RgbImage) -> String {
+    let edge = drawn.width() / 6;
+    let cell = |of: &RgbImage, index: usize| {
+        let (column, row) = (index as u32 % 6, index as u32 / 6);
+        image::imageops::crop_imm(of, column * edge, row * edge, edge, edge).to_image()
+    };
+    let apart = |one: &RgbImage, other: &RgbImage| -> u64 {
+        let levels = one.iter().zip(other.iter());
+        levels.map(|(a, b)| u64::from(a.abs_diff(*b))).sum()
+    };
+    let letters: Vec<(char, RgbImage)> = SIGN
+        .chars()
+        .enumerate()
+        .map(|(index, letter)| (letter, cell(drawn, index)))
+        .collect();
+    (0..SIGN.len())
+        .filter_map(|index| {
+            let shown = cell(sign, index);
+            let nearest = letters.iter().min_by_key(|(_, drawn)| apart(&shown, drawn));
+            nearest.map(|(letter, _)| *letter)
+        })
+        .collect()
+}
+
+pub fn assert_sign_is_read(sign: &RgbImage, drawn: &RgbImage) {
+    assert_eq!(sign.dimensions(), drawn.dimensions());
+    assert_eq!(read_sign(sign, drawn), SIGN);
 }
 
 /// The bars of `chart`: a name under each, and its value above.

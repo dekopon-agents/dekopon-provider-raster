@@ -10,7 +10,7 @@ mod sheet;
 mod svg;
 mod video;
 
-pub use error::{Motionless, RasterError};
+pub use error::{Motionless, RasterError, Reading};
 
 use clap::{Args, Parser, Subcommand};
 use decode::{
@@ -31,6 +31,8 @@ use video::{Shot, Video, even};
 const MAX_INPUT_BYTES: u64 = 100 * 1024 * 1024;
 /// A phone's 48-megapixel photo. More would not fit in the memory a call gets.
 const MAX_PIXELS: u64 = 48 * 1024 * 1024;
+/// A phone's 200-megapixel photo, 16384x12288. At half its size it is as large as the others.
+const MAX_JPEG_PIXELS: u64 = 4 * MAX_PIXELS;
 /// Every frame of every file of one GIF, together.
 const MAX_GIF_PIXELS: u64 = 100_000_000;
 /// Each frame costs fuel however small it is, because it has colours of its own to learn.
@@ -80,7 +82,7 @@ Make a video of a GIF, if the chat takes none:
     name = "raster",
     version,
     before_help = EXAMPLES,
-    about = "Shrink, crop and convert pictures, and join them into GIFs, exactly: every word and colour stays, and you set the order and timing. Draws only your SVG. Reads JPEG, PNG, WebP, GIF and SVG, up to 100 MiB and 50 million pixels. No HEIC: heic converts the photo. No video: ask for screenshots. Attaches the result, at most 8 MiB; asset send sends it. Free and quick. Don't open a GIF, a model can't: raster convert chat-asset:N gives a still of its frames.",
+    about = "Shrink, crop and convert pictures, and join them into GIFs, exactly: every word and colour stays, and you set the order and timing. Draws only your SVG. Reads JPEG, PNG, WebP, GIF and SVG, up to 100 MiB, 50 megapixels (JPEG: 200). No HEIC: heic converts the photo. No video: ask for screenshots. Attaches the result, at most 8 MiB; asset send sends it. Free and quick. Don't open a GIF, a model can't: raster convert chat-asset:N gives a still of its frames.",
     arg_required_else_help = true
 )]
 pub struct RasterArgs {
@@ -96,7 +98,7 @@ enum Command {
     /// Shrink, crop or convert it; draw an SVG; a still or MP4 of a GIF
     #[command(
         before_help = "raster convert chat-asset:3 --resize 1600x1600",
-        after_help = "Crops first, then resizes. The result always fits 8 MiB and --max-bytes: a JPEG's quality goes down to 70, then the size, and the answer says so. An SVG is drawn at its own size or at --width, which --resize can only shrink. Every label comes out in one built-in font, as wide as Arial, without bold, emoji or Chinese; what the SVG links to outside itself is left out, and stderr says so. Write each colour out, because var() comes out black, and labels as <text>, because <foreignObject> is left out. A GIF gives up to nine of its frames in one picture, left to right; --crop then cuts each frame. --format mp4 makes a silent video of a GIF instead, all its frames at their own speed, again and again for at least six seconds, for a chat that takes no GIF: raster convert chat-asset:<the GIF> --format mp4. It has even sides of at most 2000 pixels, and white where the GIF is see-through, unless --background says otherwise. To fit, its quality goes down first, then its size."
+        after_help = "Crops first, then resizes. A JPEG of over 50 million pixels is read at half its size; --crop still counts all its pixels. The result always fits 8 MiB and --max-bytes: a JPEG's quality goes down to 70, then the size, and the answer says so. An SVG is drawn at its own size or at --width, which --resize can only shrink. Every label comes out in one built-in font, as wide as Arial, without bold, emoji or Chinese; what the SVG links to outside itself is left out, and stderr says so. Write each colour out, because var() comes out black, and labels as <text>, because <foreignObject> is left out. A GIF gives up to nine of its frames in one picture, left to right; --crop then cuts each frame. --format mp4 makes a silent video of a GIF instead, all its frames at their own speed, again and again for at least six seconds, for a chat that takes no GIF: raster convert chat-asset:<the GIF> --format mp4. It has even sides of at most 2000 pixels, and white where the GIF is see-through, unless --background says otherwise. To fit, its quality goes down first, then its size."
     )]
     Convert(ConvertInput),
     /// Make a GIF of one to five pictures or GIFs, in order
@@ -365,6 +367,7 @@ fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
         Some(Target::Png) => Some(Format::Png),
         None => None,
     };
+    let halved = header.reading == Reading::Halved;
     let mut notes = Vec::new();
     let (mut picture, usual) = if let Motion::Gif { .. } = header.motion {
         let sheet = sheet::sheet(source, &header, bytes, input.crop, input.background)?;
@@ -385,10 +388,11 @@ fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
             Format::Png
         };
         let whole = decode::picture(source, &header, bytes)?;
-        (decode::cut(source, whole, input.crop)?, usual)
+        (decode::cut(source, &header, whole, input.crop)?, usual)
     };
     if input.crop.is_some() {
-        notes.push(format!("cut from {}", header.size));
+        let at = if halved { " at half its size" } else { "" };
+        notes.push(format!("cut from {}{at}", header.size));
     }
     let format = asked.unwrap_or(usual);
     if see_through(&picture) {
@@ -406,11 +410,17 @@ fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
             None => {}
         }
     }
-    let before = Size::new(picture.width(), picture.height());
-    let asked = input.resize.map_or(before, |bounds| before.within(bounds));
-    if asked != before {
+    let read = Size::new(picture.width(), picture.height());
+    let asked = input.resize.map_or(read, |bounds| read.within(bounds));
+    if asked != read {
         picture = resized(picture, asked)?;
     }
+    // A cut says already that it is at half its size.
+    let before = if halved && input.crop.is_none() {
+        header.size
+    } else {
+        read
+    };
     let limit = limit(input.max_bytes);
     let wanted = input.quality.unwrap_or(DEFAULT_QUALITY);
     let (Fitted { bytes, size }, quality) = encode::still(picture, format, wanted, limit)?;
@@ -422,8 +432,12 @@ fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
     } else if size != asked {
         notes.push(format!("shrunk from {before} to fit {fit}"));
     } else {
-        if asked != before {
+        if asked != read {
             notes.push(format!("resized from {before}"));
+        } else if asked != before {
+            notes.push(format!(
+                "shrunk from {before}: raster reads a JPEG this large at half its size"
+            ));
         }
         if quality != wanted {
             notes.push(format!("lowered to quality {quality} to fit {fit}"));
@@ -476,7 +490,7 @@ fn film(input: &ConvertInput, header: &Header, bytes: Vec<u8>) -> Result<Made, R
     let mut shots = Vec::new();
     let mut film = Film::open(source, bytes)?;
     while let Some(stored) = film.advance()? {
-        let frame = decode::cut(source, film.canvas.clone().into(), input.crop)?;
+        let frame = decode::cut(source, header, film.canvas.clone().into(), input.crop)?;
         before = Size::new(frame.width(), frame.height());
         let (frame, seen_through) = opaque_within(frame, bounds, behind)?;
         coloured |= seen_through;
@@ -717,7 +731,14 @@ fn headers(
 ) -> Result<Vec<Header>, RasterError> {
     let mut headers = Vec::new();
     for source in &input.sources {
-        headers.push(Header::read(source, &read(source)?, None)?);
+        let header = Header::read(source, &read(source)?, None)?;
+        if header.reading == Reading::Halved {
+            return Err(RasterError::TooLargeForGif {
+                source: source.clone(),
+                size: header.size,
+            });
+        }
+        headers.push(header);
     }
     let files = || input.sources.iter().zip(&headers);
     let longest = files().max_by_key(|(_, header)| header.frames());

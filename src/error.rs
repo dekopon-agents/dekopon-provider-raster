@@ -1,6 +1,7 @@
 //! Every way a command fails. Each says what to type next, where something can be typed.
 use crate::{
-    MAX_GIF_FRAMES, MAX_GIF_PIXELS, MAX_INPUT_BYTES, MAX_PIXELS, SMALLEST_CELL, STILL_FRAMES,
+    LARGEST_GIF, MAX_GIF_FRAMES, MAX_GIF_PIXELS, MAX_INPUT_BYTES, MAX_JPEG_PIXELS, MAX_PIXELS,
+    SMALLEST_CELL, STILL_FRAMES,
     options::{Crop, Grid, Size, millions, round_weight, weight},
 };
 use dekopon_provider_sdk::{
@@ -17,6 +18,30 @@ pub enum Motionless {
     GifOfOneFrame,
     /// An animated PNG or WebP.
     FirstOnly,
+}
+
+/// How a picture's pixels are read, which decides how many it may have.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Reading {
+    Whole,
+    /// Whole, with 16 bits a colour: this many bytes a pixel.
+    Deep(u8),
+    /// A JPEG that wouldn't fit whole, at half its size.
+    Halved,
+    /// A JPEG that wouldn't fit and isn't halved. A progressive one takes as much memory either
+    /// way, and a CMYK one has colours the smaller copy can't keep.
+    WholeJpeg,
+}
+
+impl Reading {
+    pub(crate) fn most(self) -> u64 {
+        match self {
+            Self::Whole | Self::WholeJpeg => MAX_PIXELS,
+            // They take twice the memory, so fewer of those pixels fit.
+            Self::Deep(bytes) => MAX_PIXELS * 4 / u64::from(bytes.max(4)),
+            Self::Halved => MAX_JPEG_PIXELS,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -37,11 +62,15 @@ pub enum RasterError {
         source: String,
         cause: String,
     },
-    /// `most` is lower for the rare picture with 16 bits a colour.
     TooManyPixels {
         source: String,
         size: Size,
-        most: u64,
+        reading: Reading,
+    },
+    /// A GIF is made of whole pictures, and this JPEG is read at half its size.
+    TooLargeForGif {
+        source: String,
+        size: Size,
     },
     /// Not well-formed, or without a size. It is read to `line` and `column`.
     SvgMistake {
@@ -132,16 +161,26 @@ impl fmt::Display for RasterError {
                 f,
                 "{source} is damaged and can't be read: {cause}. Ask for the picture again."
             ),
-            Self::TooManyPixels { source, size, most } => write!(
+            Self::TooManyPixels {
+                source,
+                size,
+                reading,
+            } => write!(
                 f,
                 "{source} is {size}, {} pixels, and raster reads up to {}{}. Ask for a smaller copy of it.",
                 millions(size.pixels()),
-                millions(*most),
-                if *most < MAX_PIXELS {
-                    " with 16 bits a colour"
-                } else {
-                    ""
+                millions(reading.most()),
+                match reading {
+                    Reading::Whole | Reading::Halved => "",
+                    Reading::Deep(_) => " with 16 bits a colour",
+                    Reading::WholeJpeg => " of a progressive or CMYK JPEG",
                 }
+            ),
+            Self::TooLargeForGif { source, size } => write!(
+                f,
+                "{source} is {size}, {} pixels, and raster gif takes pictures of up to {}. Shrink it first: raster convert {source} --resize {LARGEST_GIF}",
+                millions(size.pixels()),
+                millions(MAX_PIXELS)
             ),
             Self::SvgMistake {
                 source,
@@ -260,6 +299,7 @@ impl Failure for RasterError {
             Self::Damaged { .. } | Self::SvgMistake { .. } => "damaged-picture",
             Self::WidthOfPixels { .. } => "width-of-pixels",
             Self::TooManyPixels { .. }
+            | Self::TooLargeForGif { .. }
             | Self::DrawnTooLarge { .. }
             | Self::GifTooLong { .. }
             | Self::TooManyFramesTogether { .. }

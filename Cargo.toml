@@ -20,6 +20,8 @@ color_quant = "=1.1.0"
 fast_image_resize = { version = "=6.2.0", default-features = false, features = ["image"] }
 gif = "=0.14.2"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+# Reads a JPEG at half its size, which `image` can't. Without `rayon`: a component has no threads.
+jpeg-decoder = { version = "=0.3.2", default-features = false }
 # Without a font database: `src/svg.rs` has the only font.
 resvg = { version = "=0.51.0", default-features = false, features = ["raster-images", "text"] }
 # Without `asm`, which is `unsafe`.
@@ -64,7 +66,7 @@ opt-level = 3
 panic = "abort"
 strip = "symbols"
 
-# The tests draw and encode pictures of up to 48 million pixels.
+# The tests draw and encode pictures of up to 200 million pixels.
 [profile.dev.package]
 dekopon-raster-provider = { opt-level = 3 }
 color_quant = { opt-level = 3 }
@@ -72,6 +74,7 @@ fast_image_resize = { opt-level = 3 }
 gif = { opt-level = 3 }
 image = { opt-level = 3 }
 image-webp = { opt-level = 3 }
+jpeg-decoder = { opt-level = 3 }
 miniz_oxide = { opt-level = 3 }
 png = { opt-level = 3 }
 resvg = { opt-level = 3 }

@@ -96,6 +96,7 @@ fn the_first_page_says_what_raster_is_for_and_stays_short() {
     let page = help.split_whitespace().collect::<Vec<_>>().join(" ");
     for fact in [
         "every word and colour stays, and you set the order and timing. Draws only your SVG.",
+        "up to 100 MiB, 50 megapixels (JPEG: 200).",
         "No HEIC: heic converts the photo. No video: ask for screenshots.",
         "Draw a chart you wrote as an SVG: fs cat chart.svg | asset attach --type image/svg+xml raster convert chat-asset:3 --format png",
         "Don't open a GIF, a model can't: raster convert chat-asset:N gives a still of its frames.",
@@ -276,6 +277,192 @@ fn crop_comes_before_resize() {
         made.line.ends_with("cut from 300x200, resized from 100x80"),
         "{}",
         made.line
+    );
+}
+
+/// A JPEG of 63 million pixels: red on the left, blue on the right, and its middle green. Its sides
+/// are odd.
+fn large_photo() -> RgbImage {
+    RgbImage::from_fn(9001, 7001, |x, y| {
+        if (4000..5001).contains(&x) && (3000..4001).contains(&y) {
+            Rgb([20, 200, 20])
+        } else if x < 4500 {
+            Rgb([200, 20, 20])
+        } else {
+            Rgb([20, 20, 200])
+        }
+    })
+}
+
+fn is_near(pixel: Rgb<u8>, colour: [u8; 3]) -> bool {
+    let levels = pixel.0.iter().zip(colour);
+    levels.into_iter().all(|(a, b)| a.abs_diff(b) < 12)
+}
+
+#[test]
+fn a_jpeg_over_the_limit_is_read_at_half_its_size_and_says_so() {
+    let photo = pictures::jpeg(&large_photo());
+    for (options, size, says) in [
+        (
+            "--resize 1600x1600",
+            (1600, 1245),
+            ", resized from 9001x7001",
+        ),
+        (
+            "",
+            (4501, 3501),
+            ", shrunk from 9001x7001: raster reads a JPEG this large at half its size",
+        ),
+        (
+            "--resize 8000x8000",
+            (4501, 3501),
+            ", shrunk from 9001x7001: raster reads a JPEG this large at half its size",
+        ),
+        (
+            "--crop 1000x1000+4000+3000",
+            (500, 500),
+            ", cut from 9001x7001 at half its size",
+        ),
+        // Each pixel of the copy is two by two, so an odd edge takes in one more.
+        (
+            "--crop 999x1+4001+3001",
+            (500, 1),
+            ", cut from 9001x7001 at half its size",
+        ),
+        // Cut at the edge, whose last pixel stands alone.
+        (
+            "--crop 100x4294967295+9000+7000",
+            (1, 1),
+            ", cut from 9001x7001 at half its size",
+        ),
+        (
+            "--crop 1000x1000+4000+3000 --resize 50x50",
+            (50, 50),
+            ", cut from 9001x7001 at half its size, resized from 500x500",
+        ),
+    ] {
+        let line = format!("convert chat-asset:1 {options}");
+        let made = raster(&line, &[&photo]).expect("a copy");
+        assert_eq!(size_of(&made), size, "{line}");
+        assert!(made.line.ends_with(says), "{line}: {}", made.line);
+        let picture = image::load_from_memory(&made.bytes)
+            .expect("it")
+            .into_rgb8();
+        let middle = *picture.get_pixel(size.0 / 2, size.1 / 2);
+        let colour = if options.contains("+9000") {
+            [20, 20, 200]
+        } else {
+            [20, 200, 20]
+        };
+        assert!(is_near(middle, colour), "{line}: {middle:?}");
+    }
+    let made = raster("convert chat-asset:1 --max-bytes 30kB", &[&photo]).expect("a light one");
+    let says = ", shrunk from 9001x7001 and lowered to quality 70 to fit 30.0 kB";
+    assert!(made.line.ends_with(says), "{}", made.line);
+    assert_eq!(
+        refusal("convert chat-asset:1 --crop 10x10+9001+0", &[&photo]),
+        "--crop 10x10+9001+0 is outside chat-asset:1, which is 9001x7001. Its left edge goes up to 9000 and its top edge up to 7000."
+    );
+}
+
+#[test]
+fn a_turned_and_a_grey_jpeg_over_the_limit_come_out_like_smaller_ones() {
+    // Turn 6 shows the stored left edge at the top.
+    let turned = pictures::turned_jpeg(&large_photo(), 6);
+    let (line, _) = identify("chat-asset:1", turned.clone()).expect("a JPEG");
+    assert!(line.starts_with("JPEG, 7001x9001, "), "{line}");
+    let made = raster("convert chat-asset:1 --resize 900x900", &[&turned]).expect("a copy");
+    assert_eq!(size_of(&made), (700, 900));
+    assert!(
+        made.line.ends_with(", resized from 7001x9001"),
+        "{}",
+        made.line
+    );
+    let picture = image::load_from_memory(&made.bytes)
+        .expect("it")
+        .into_rgb8();
+    assert!(
+        is_near(*picture.get_pixel(350, 10), [200, 20, 20]),
+        "red on top"
+    );
+    assert!(
+        is_near(*picture.get_pixel(350, 890), [20, 20, 200]),
+        "blue below"
+    );
+    // Its corner is counted in the picture as people see it.
+    let line = "convert chat-asset:1 --crop 1000x100+0+0";
+    let made = raster(line, &[&turned]).expect("a part");
+    assert_eq!(size_of(&made), (500, 50));
+
+    let grey = image::GrayImage::from_fn(9000, 6000, |x, _| image::Luma([(x / 40) as u8]));
+    let mut file = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut file)
+        .encode_image(&grey)
+        .expect("a JPEG");
+    let made = raster("convert chat-asset:1 --resize 900x900", &[&file]).expect("a copy");
+    let picture = image::load_from_memory(&made.bytes)
+        .expect("it")
+        .into_rgb8();
+    assert!(is_near(*picture.get_pixel(450, 300), [112; 3]));
+}
+
+#[test]
+fn a_jpeg_raster_cannot_halve_is_refused_before_its_pixels_are_read() {
+    let (large, largest) = ((12000, 9000), (16384, 12288));
+    for (size, frame, colours, says) in [
+        (
+            large,
+            0xC2,
+            3,
+            "108 million pixels, and raster reads up to 50 million of a progressive or CMYK JPEG. ",
+        ),
+        (
+            large,
+            0xC0,
+            4,
+            "108 million pixels, and raster reads up to 50 million of a progressive or CMYK JPEG. ",
+        ),
+        (
+            (16384, 12289),
+            0xC0,
+            3,
+            "201 million pixels, and raster reads up to 201 million. ",
+        ),
+        (
+            (20000, 15000),
+            0xC0,
+            3,
+            "300 million pixels, and raster reads up to 201 million. ",
+        ),
+    ] {
+        let file = pictures::jpeg_start(size, frame, colours);
+        let says = format!(
+            "chat-asset:1 is {}x{}, {says}Ask for a smaller copy of it.",
+            size.0, size.1
+        );
+        assert_eq!(refusal("convert chat-asset:1", &[&file]), says);
+        assert_eq!(refusal("gif chat-asset:1", &[&file]), says);
+        let refused = identify("chat-asset:1", file).expect_err("a refusal");
+        assert_eq!(refused.to_string(), says);
+    }
+    let file = pictures::jpeg_start(largest, 0xC0, 3);
+    let (line, _) = identify("chat-asset:1", file.clone()).expect("a JPEG");
+    assert!(line.starts_with("JPEG, 16384x12288, "), "{line}");
+    let refused = refusal("convert chat-asset:1", &[&file]);
+    assert!(refused.starts_with("chat-asset:1 is damaged"), "{refused}");
+}
+
+#[test]
+fn a_gif_takes_the_smaller_copy_of_a_large_jpeg() {
+    let small = pictures::png(&pictures::photo(300, 200, 1));
+    let files = vec![small, pictures::jpeg(&large_photo())];
+    let (made, refusals) = heeding("gif chat-asset:1 chat-asset:2", files);
+    assert!(made.line.contains(", 2 frames, "), "{}", made.line);
+    assert_eq!(
+        refusals,
+        [
+            "chat-asset:2 is 9001x7001, 63 million pixels, and raster gif takes pictures of up to 50 million. Shrink it first: raster convert chat-asset:2 --resize 2000x2000"
+        ]
     );
 }
 

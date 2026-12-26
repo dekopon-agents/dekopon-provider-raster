@@ -103,6 +103,24 @@ pub struct Crop {
     pub(crate) y: u32,
 }
 
+impl Crop {
+    /// The same part of a picture of this size once its sides are halved. A pixel it touches is in.
+    pub(crate) fn halved(self, whole: Size) -> Self {
+        let halved = |start: u32, length: u32, side: u32| {
+            let end = start.saturating_add(length).min(side).div_ceil(2);
+            (start / 2, end.saturating_sub(start / 2))
+        };
+        let (x, width) = halved(self.x, self.width, whole.width);
+        let (y, height) = halved(self.y, self.height, whole.height);
+        Self {
+            width,
+            height,
+            x,
+            y,
+        }
+    }
+}
+
 impl fmt::Display for Crop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}x{}+{}+{}", self.width, self.height, self.x, self.y)

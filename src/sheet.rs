@@ -47,7 +47,7 @@ pub(crate) fn sheet(
         let next = tiles.len() as u64;
         if index == next * (played - 1) / (shown - 1).max(1) {
             let frame = without_idle_alpha(film.canvas.clone().into());
-            let frame = cut(source, frame, crop)?;
+            let frame = cut(source, header, frame, crop)?;
             whole_frame = Size::new(frame.width(), frame.height());
             let place = whole_frame.within(Size::new(tile_edge, tile_edge));
             let tile = resized(frame, place)?;
