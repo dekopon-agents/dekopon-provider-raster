@@ -8,7 +8,10 @@ use resvg::{
         roxmltree::{Attribute, Document, Error as XmlError, Node, ParsingOptions, TextPos},
     },
 };
-use std::num::NonZeroU32;
+use std::{
+    num::NonZeroU32,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 /// Liberation Sans. Its letters are as wide as those of Arial and Helvetica, which most charts are
 /// laid out for.
@@ -18,7 +21,10 @@ const FONT: &[u8] = include_bytes!("../fonts/LiberationSans-Regular.ttf");
 const MAX_DEPTH: u32 = 200;
 
 /// The built-in font, whatever font a label asks for.
-struct OneFont;
+#[derive(Default)]
+struct OneFont {
+    missing_letters: AtomicBool,
+}
 
 impl FontResolver for OneFont {
     fn select_font(&self, _: &Font) -> Option<FontKey> {
@@ -26,6 +32,8 @@ impl FontResolver for OneFont {
     }
 
     fn select_fallback(&self, _: char, _: &Font, _: &[FontKey]) -> Option<FontKey> {
+        // usvg stops looking after the first missing letter in a run of text.
+        self.missing_letters.store(true, Ordering::Relaxed);
         None
     }
 
@@ -39,6 +47,8 @@ impl FontResolver for OneFont {
 pub(crate) struct Drawing {
     tree: Tree,
     outside: Option<Outside>,
+    pub(crate) missing_letters: bool,
+    pub(crate) foreign_object: bool,
 }
 
 impl Drawing {
@@ -68,13 +78,14 @@ impl Drawing {
             };
             mistake(error.to_string(), at)
         })?;
+        let font = OneFont::default();
         let resolvers = Resolvers {
             image_href: ImageHrefResolver {
                 // The default one opens files.
                 resolve_string: Box::new(|_, _, _| None),
                 ..ImageHrefResolver::default()
             },
-            font: &OneFont,
+            font: &font,
         };
         let options = Options {
             max_depth: MAX_DEPTH,
@@ -95,6 +106,10 @@ impl Drawing {
         Ok(Self {
             tree,
             outside: outside(&document),
+            missing_letters: font.missing_letters.load(Ordering::Relaxed),
+            foreign_object: document
+                .descendants()
+                .any(|node| node.has_tag_name("foreignObject")),
         })
     }
 
