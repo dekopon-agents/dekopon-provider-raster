@@ -627,6 +627,31 @@ fn a_gif_becomes_a_grid_of_its_frames_in_order() {
 }
 
 #[test]
+fn delay_is_reported_only_when_no_frame_used_it() {
+    let moving = pictures::gif((50, 40), &[([9, 99, 9], 0), ([99, 9, 9], 40)]);
+    let timed = pictures::gif((50, 40), &[([9, 99, 9], 10)]);
+    let still = pictures::gif((50, 40), &[([9, 99, 9], 0)]);
+    let photo = pictures::png(&pictures::photo(50, 40, 1));
+    let line = "gif chat-asset:1 --delay 100";
+    for film in [&moving, &timed] {
+        let made = raster(line, &[film]).expect("a GIF");
+        let says = ", --delay did nothing: a GIF keeps its own speed";
+        assert!(made.line.ends_with(says), "{}", made.line);
+    }
+    for made in [
+        raster("gif chat-asset:1", &[&moving]),
+        raster(line, &[&still]),
+        raster(
+            "gif chat-asset:1 chat-asset:2 --delay 100",
+            &[&photo, &moving],
+        ),
+    ] {
+        let made = made.expect("a GIF");
+        assert!(!made.line.contains("--delay"), "{}", made.line);
+    }
+}
+
+#[test]
 fn a_gif_of_one_frame_is_a_picture_like_any_other() {
     let film = pictures::gif((50, 40), &[([9, 99, 9], 0)]);
     let made = raster("convert chat-asset:1", &[&film]).expect("a picture");
@@ -1375,11 +1400,11 @@ fn a_chart_becomes_a_png_with_every_label_in_whatever_font_it_names() {
         (made.content_type, chart.dimensions()),
         ("image/png", (800, 450))
     );
-    assert!(made.line.starts_with("800x450, PNG, "), "{}", made.line);
-    assert!(
-        made.skipped.is_empty() && !made.line.contains("see-through"),
-        "{made:?}"
+    assert_eq!(
+        made.line,
+        format!("800x450, PNG, {}", weight(made.bytes.len()))
     );
+    assert!(made.skipped.is_empty(), "{:?}", made.skipped);
     pictures::assert_every_label(&chart);
     for font in ["Arial", "Comic Sans MS, cursive", "serif", "monospace", ""] {
         let (same, _) = drawn("convert chat-asset:1", &pictures::chart(font));
@@ -1636,6 +1661,18 @@ fn what_an_svg_has_inside_is_drawn_and_not_counted() {
     assert!(made.skipped.is_empty(), "{:?}", made.skipped);
 }
 
+#[test]
+fn missing_letters_are_reported_without_printing_the_label() {
+    let chart = svg("<text y='50'>Private 🍊</text>");
+    for command in ["convert chat-asset:1", "gif chat-asset:1"] {
+        let made = raster(command, &[chart.as_bytes()]).expect("a picture");
+        let says = ", without some letters the built-in font lacks, such as emoji or Chinese";
+        assert!(made.line.ends_with(says), "{}", made.line);
+        assert!(!made.line.contains("Private") && !made.line.contains('🍊'));
+        assert!(made.skipped.is_empty());
+    }
+}
+
 /// If the drawing library learns one of these, the help can lose a sentence.
 #[test]
 fn a_css_variable_is_black_and_a_foreign_object_is_left_out_as_the_help_says() {
@@ -1644,7 +1681,9 @@ fn a_css_variable_is_black_and_a_foreign_object_is_left_out_as_the_help_says() {
     let says = "Write each colour out, because var() comes out black, and labels as <text>, because <foreignObject> is left out.";
     assert!(page.contains(says), "{page}");
     let inside = "<style>:root { --c: red }</style><rect width='50' height='50' fill='var(--c)'/><foreignObject x='50' width='150' height='100'><p xmlns='http://www.w3.org/1999/xhtml'>North</p></foreignObject>";
-    let (picture, _) = drawn("convert chat-asset:1 --background white", &svg(inside));
+    let (picture, made) = drawn("convert chat-asset:1 --background white", &svg(inside));
+    let says = ", without its <foreignObject> parts: write labels as <text>";
+    assert!(made.line.ends_with(says), "{}", made.line);
     assert_eq!(picture.get_pixel(25, 25).0, [0; 3]);
     assert!(
         picture

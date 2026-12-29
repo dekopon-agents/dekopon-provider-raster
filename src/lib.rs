@@ -339,11 +339,38 @@ impl Made {
     }
 }
 
-fn skipped(source: &str, header: &Header) -> Option<String> {
+fn drawing(header: &Header) -> Option<&svg::Drawing> {
     match &header.stored {
-        Stored::Svg(drawing) => drawing.skipped(source),
+        Stored::Svg(drawing) => Some(drawing),
         Stored::Coded(_) | Stored::Gif => None,
     }
+}
+
+/// One note per omission in the answer, and the details of outside links for stderr.
+fn svg_notes<'a>(
+    line: &mut String,
+    files: impl IntoIterator<Item = (&'a String, &'a Header)>,
+) -> Vec<String> {
+    let mut skipped = Vec::new();
+    let mut missing_letters = false;
+    let mut foreign_object = false;
+    for (source, header) in files {
+        if let Some(svg) = drawing(header) {
+            skipped.extend(svg.skipped(source));
+            missing_letters |= svg.missing_letters;
+            foreign_object |= svg.foreign_object;
+        }
+    }
+    if !skipped.is_empty() {
+        *line += &format!(", {WITHOUT_LINKS}");
+    }
+    if missing_letters {
+        *line += ", without some letters the built-in font lacks, such as emoji or Chinese";
+    }
+    if foreign_object {
+        *line += ", without its <foreignObject> parts: write labels as <text>";
+    }
+    skipped
 }
 
 /// The answer, and what an SVG had to do without.
@@ -379,7 +406,8 @@ fn identify(source: &str, bytes: Vec<u8>) -> Result<(String, Vec<String>), Raste
         "{format}, {}, {weight}, {frames}, {see_through}",
         header.size
     );
-    Ok((line, skipped(source, &header).into_iter().collect()))
+    let skipped = drawing(&header).and_then(|svg| svg.skipped(source));
+    Ok((line, skipped.into_iter().collect()))
 }
 
 fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
@@ -470,19 +498,17 @@ fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
     if format == Format::Png && input.quality.is_some() {
         notes.push(NO_QUALITY.to_owned());
     }
-    let skipped: Vec<String> = skipped(source, &header).into_iter().collect();
-    if !skipped.is_empty() {
-        notes.push(WITHOUT_LINKS.to_owned());
-    }
     let name = match format {
         Format::Jpeg => "JPEG",
         Format::Png => "PNG",
     };
     notes.insert(0, format!("{size}, {name}, {}", weight(bytes.len())));
+    let mut line = notes.join(", ");
+    let skipped = svg_notes(&mut line, [(&input.source, &header)]);
     Ok(Made {
         bytes,
         content_type: format.content_type(),
-        line: notes.join(", "),
+        line,
         skipped,
     })
 }
@@ -642,10 +668,13 @@ fn gif(
     let delay = u16::try_from(delay).unwrap_or(u16::MAX).max(2);
     let mut frames = Vec::new();
     let mut whitened = false;
+    let mut used_delay = false;
     // Each picture is shrunk as it is read, so five phone photos fit in memory.
-    let mut take = |picture: DynamicImage, centis| {
+    let mut take = |picture: DynamicImage, own: Option<u16>| {
         let (picture, seen_through) = opaque_within(picture, bounds, Colour::WHITE)?;
         whitened |= seen_through;
+        used_delay |= own.is_none();
+        let centis = own.unwrap_or(delay);
         frames.push(Frame { picture, centis });
         Ok::<_, RasterError>(())
     };
@@ -658,18 +687,17 @@ fn gif(
             while let Some(stored) = film.advance()? {
                 // A still kept as a GIF often has no speed of its own.
                 let own = stored > 0 || header.motion != Motion::Still;
-                let centis = if own { shown_for(stored) } else { delay };
-                take(film.canvas.clone().into(), centis)?;
+                take(film.canvas.clone().into(), own.then(|| shown_for(stored)))?;
             }
         } else {
             fuel -= header.pixels() * PHOTO_READ_FUEL;
             let whole = decode::picture(source, header, bytes)?;
             match input.grid {
-                None => take(whole, delay)?,
+                None => take(whole, None)?,
                 Some(grid) => {
                     for part in grid.parts(header.size) {
                         let part = whole.crop_imm(part.x, part.y, part.width, part.height);
-                        take(part, delay)?;
+                        take(part, None)?;
                     }
                 }
             }
@@ -718,12 +746,9 @@ fn gif(
             line += &format!(", only the first picture of {source}, an animation");
         }
     }
-    let files = input.sources.iter().zip(&headers);
-    let skipped: Vec<String> = files
-        .filter_map(|(source, header)| skipped(source, header))
-        .collect();
-    if !skipped.is_empty() {
-        line += &format!(", {WITHOUT_LINKS}");
+    let skipped = svg_notes(&mut line, input.sources.iter().zip(&headers));
+    if input.delay.is_some() && !used_delay {
+        line += ", --delay did nothing: a GIF keeps its own speed";
     }
     Ok(Made {
         bytes,
