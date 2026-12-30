@@ -13,7 +13,14 @@ For real writes, run them under separate accounts.
 
 Work in the directory `render.py` made, before starting the daemons.
 
-1. Download the plugin and check it.
+1. Keep the starter on local files unless your provider set includes `cli-probe`.
+
+   To [pin by digest](https://dekopon-agents.github.io/providers/ship/#install), add
+   `ghcr.io/dekopon-agents/provider-raster` to your full provider set in `providers.yaml`.
+   In `broker.yaml`, replace the `providers:` list with
+   `providerSet: {lockPath: providers.lock.yaml, storePath: store}` and skip to step 2.
+
+   For local files, download the plugin and check it.
 
    ```sh
    cd providers
@@ -25,17 +32,13 @@ Work in the directory `render.py` made, before starting the daemons.
    cd ..
    ```
 
-2. In `broker.yaml`, add this under `providers:`
+   In `broker.yaml`, add this under `providers:`
 
    ```yaml
      - providers/raster-provider.wasm
    ```
 
-   For a permanent install, [pin by digest](https://dekopon-agents.github.io/providers/ship/#install)
-   `ghcr.io/dekopon-agents/provider-raster` alongside your other providers. Replace the `providers:` list with
-   `providerSet: {lockPath: providers.lock.yaml, storePath: store}`.
-
-   Add this under `capabilities:`
+2. For either install, add this under `capabilities:` in `broker.yaml`
 
    ```yaml
      raster:
@@ -77,10 +80,16 @@ Work in the directory `render.py` made, before starting the daemons.
 4. In `catalog.yaml`, update the read-only `description` and the `instructions` limiting the agent
    to `probe upper`. It can also make local copies with `raster`, starting with `raster --help`.
 
-5. Check the broker configuration.
+5. For local files, run
 
    ```sh
    dekopon-brokerd check broker.yaml
+   ```
+
+   For a provider set, check in a private temporary directory separate from the live store.
+
+   ```sh
+   dekopon-brokerd check broker.yaml --provider-set providers.yaml --store "$(mktemp -d)"
    ```
 
    Start the broker and gateway as the starter shows. Put `photo.jpg` in the current directory and ask.
