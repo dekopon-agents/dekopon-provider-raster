@@ -15,7 +15,6 @@ fn command(line: &str) -> CommandRunOutcome {
     provider::command::<RasterProvider>(&words, false)
 }
 
-/// What an agent reads when a command line is refused or only prints.
 fn printed(line: &str) -> String {
     match command(line) {
         CommandRunOutcome::Rendered { stdout, stderr, .. } => stdout + &stderr,
@@ -24,7 +23,6 @@ fn printed(line: &str) -> String {
     }
 }
 
-/// Parses a command line and runs it on `files`, as `chat-asset:1` onwards.
 fn raster(line: &str, files: &[&[u8]]) -> Result<Made, String> {
     let CommandRunOutcome::Proposed {
         capability, input, ..
@@ -88,7 +86,7 @@ fn help_opens_with_the_seven_examples_and_they_all_run() {
     }
 }
 
-/// The page every agent has in front of it, on every turn.
+// The page every agent has in front of it, on every turn.
 #[test]
 fn the_first_page_says_what_raster_is_for_and_stays_short() {
     let help = printed("--help");
@@ -280,8 +278,6 @@ fn crop_comes_before_resize() {
     );
 }
 
-/// A JPEG of 63 million pixels: red on the left, blue on the right, and its middle green. Its sides
-/// are odd.
 fn large_photo() -> RgbImage {
     RgbImage::from_fn(9001, 7001, |x, y| {
         if (4000..5001).contains(&x) && (3000..4001).contains(&y) {
@@ -323,13 +319,11 @@ fn a_jpeg_over_the_limit_is_read_at_half_its_size_and_says_so() {
             (500, 500),
             ", cut from 9001x7001 at half its size",
         ),
-        // Each pixel of the copy is two by two, so an odd edge takes in one more.
         (
             "--crop 999x1+4001+3001",
             (500, 1),
             ", cut from 9001x7001 at half its size",
         ),
-        // Cut at the edge, whose last pixel stands alone.
         (
             "--crop 100x4294967295+9000+7000",
             (1, 1),
@@ -367,7 +361,6 @@ fn a_jpeg_over_the_limit_is_read_at_half_its_size_and_says_so() {
 
 #[test]
 fn a_turned_and_a_grey_jpeg_over_the_limit_come_out_like_smaller_ones() {
-    // Turn 6 shows the stored left edge at the top.
     let turned = pictures::turned_jpeg(&large_photo(), 6);
     let (line, _) = identify("chat-asset:1", turned.clone()).expect("a JPEG");
     assert!(line.starts_with("JPEG, 7001x9001, "), "{line}");
@@ -389,7 +382,6 @@ fn a_turned_and_a_grey_jpeg_over_the_limit_come_out_like_smaller_ones() {
         is_near(*picture.get_pixel(350, 890), [20, 20, 200]),
         "blue below"
     );
-    // Its corner is counted in the picture as people see it.
     let line = "convert chat-asset:1 --crop 1000x100+0+0";
     let made = raster(line, &[&turned]).expect("a part");
     assert_eq!(size_of(&made), (500, 50));
@@ -539,7 +531,6 @@ fn a_see_through_picture_stays_so_as_a_png_and_its_colour_does_not_bleed() {
     assert_eq!(black.into_rgb8().get_pixel(390, 100), &Rgb([0, 0, 0]));
 }
 
-/// Frames that cover part of the canvas, with every way of clearing up after them.
 fn patchwork() -> Vec<u8> {
     let mut encoder =
         ::gif::Encoder::new(Vec::new(), 40, 30, &[250, 250, 0, 0, 90, 200]).expect("a GIF");
@@ -665,7 +656,6 @@ fn a_gif_of_one_frame_is_a_picture_like_any_other() {
     );
 }
 
-/// Each frame of a GIF, with its hundredths of a second.
 fn played(made: &Made) -> Vec<(RgbImage, u16)> {
     let mut film = Film::open("chat-asset:1", made.bytes.clone()).expect("a film");
     let mut frames = Vec::new();
@@ -676,7 +666,6 @@ fn played(made: &Made) -> Vec<(RgbImage, u16)> {
     frames
 }
 
-/// Each frame is its own cell: its colour, its number, and nothing of a neighbour or a line.
 fn are_the_cells(frames: &[(RgbImage, u16)]) {
     for (index, (frame, _)) in (0..).zip(frames) {
         let near = |pixel: &Rgb<u8>, colour: Rgb<u8>| {
@@ -712,7 +701,6 @@ fn a_grid_cuts_one_picture_into_its_frames_in_order() {
             "410x460, 8 frames, 1.0 s, ",
             "418x470",
         ),
-        // Neither side divides evenly, and no cell is larger than another.
         (
             (1100, 1000),
             (3, 3),
@@ -752,7 +740,6 @@ fn a_grid_cuts_the_stills_and_a_gif_beside_them_adds_its_frames() {
     assert_eq!(delays, [30, 40, 12, 12, 12, 12, 12, 12, 12, 12, 12]);
     are_the_cells(&frames[2..]);
 
-    // One picture with its own time, as `gif --help` makes it, is a GIF too.
     let title = pictures::gif((410, 410), &[([200, 9, 9], 300)]);
     let made = raster(line, &[&title, &sheet]).expect("a GIF");
     assert!(made.line.contains(", 10 frames, 4.1 s, "), "{}", made.line);
@@ -775,7 +762,6 @@ fn a_grid_cuts_the_stills_and_a_gif_beside_them_adds_its_frames() {
     );
 }
 
-/// The two commands that the refusal of six files prints, without the word `raster`.
 fn two_commands(options: &str) -> (String, String) {
     let six = "gif chat-asset:1 chat-asset:2 chat-asset:3 chat-asset:4 chat-asset:5 chat-asset:6";
     let refused = printed(&format!("{six} {options}"));
@@ -921,7 +907,6 @@ fn too_many_pixels_for_one_gif_are_refused_with_the_one_to_shrink() {
     );
 }
 
-/// Does what each refusal says until the GIF is made, as an agent would.
 fn heeding(line: &str, mut files: Vec<Vec<u8>>) -> (Made, Vec<String>) {
     let mut refusals = Vec::new();
     loop {
@@ -952,7 +937,6 @@ fn doing_what_a_refusal_says_makes_the_gif() {
             "together these are 111 million pixels, and raster gif reads up to 100 million. Shrink each first: raster gif chat-asset:2 --resize 575x575"
         ]
     );
-    // The photo goes first: the GIF would lose something by it.
     let photo = pictures::png(&RgbImage::new(7000, 6000));
     let (made, refusals) = heeding(two, vec![film((1000, 1000), 90), photo]);
     assert!(made.line.contains(", 91 frames, "), "{}", made.line);
@@ -996,7 +980,6 @@ fn a_still_names_the_moving_gif_only_where_it_can_be_made() {
     }
 }
 
-/// An opaque frame that clears itself away, and then one with nothing in it.
 fn vanishing() -> Vec<u8> {
     let mut encoder = ::gif::Encoder::new(Vec::new(), 40, 30, &[200, 0, 0]).expect("a GIF");
     for (transparent, dispose) in [
@@ -1026,7 +1009,6 @@ fn a_see_through_gif_is_treated_as_any_see_through_picture() {
         refusal("convert chat-asset:1 --format jpeg", &[&film]),
         "chat-asset:1 has see-through parts and a JPEG has none. Say what goes behind it: --background white, or keep --format png"
     );
-    // The second tile starts after the first and the gap.
     let second = |made: &Made| {
         let still = image::load_from_memory(&made.bytes).expect("a picture");
         (still.color().has_alpha(), still.into_rgba8()[(68, 15)].0)
@@ -1062,7 +1044,6 @@ fn webp_is_read_and_an_animation_gives_its_first_picture_and_says_so() {
     let read = image::load_from_memory(&made.bytes).expect("a picture");
     assert!(read.into_rgb8() == picture);
 
-    // The chunk that says a PNG has two frames, put after its header.
     let mut moving = pictures::png(&picture);
     let says = b"\0\0\0\x08acTL\0\0\0\x02\0\0\0\0\xf3\x8d\x93\x70";
     moving.splice(33..33, says.iter().copied());
@@ -1161,7 +1142,6 @@ fn a_closed_pipe_is_an_error_with_its_cause() {
 
 const TO_VIDEO: &str = "convert chat-asset:1 --format mp4";
 
-/// The frames another decoder finds in the GIF, on `behind` and without an odd last row or column.
 fn even_frames(film: &[u8], behind: Colour) -> Vec<RgbImage> {
     let decoder = GifDecoder::new(Cursor::new(film)).expect("a GIF");
     let frames = decoder.into_frames().map(|frame| {
@@ -1177,7 +1157,6 @@ fn a_video_keeps_the_order_and_the_delays_of_the_gif() {
     let shades: Vec<_> = (0..9_u8)
         .map(|index| ([index * 28, 250 - index * 28, 90], 3 + u16::from(index) * 4))
         .collect();
-    // A delay of next to nothing shows for a tenth of a second, as in a browser.
     let film = pictures::gif((64, 48), &[&shades[..], &[([0; 3], 0)]].concat());
     let made = raster(TO_VIDEO, &[&film]).expect("a video");
     assert_eq!(made.content_type, "video/mp4");
@@ -1198,7 +1177,6 @@ fn a_video_keeps_the_order_and_the_delays_of_the_gif() {
     for ((frame, _), drawn) in shown.iter().zip(even_frames(&film, Colour::WHITE)) {
         assert!(videos::apart(frame, &drawn) < 4.0);
     }
-    // One that lasts long enough is played once.
     let film = pictures::gif((64, 48), &[([9, 99, 9], 300), ([99, 9, 9], 300)]);
     let made = raster(TO_VIDEO, &[&film]).expect("a video");
     assert!(
@@ -1208,7 +1186,7 @@ fn a_video_keeps_the_order_and_the_delays_of_the_gif() {
     );
 }
 
-/// Colour is stored for each two by two, so a pattern finer than that is compared in grey.
+// Colour is stored for each two by two, so a pattern finer than that is compared in grey.
 fn grey(frame: &RgbImage) -> RgbImage {
     let grey = DynamicImage::from(frame.clone()).into_luma8();
     DynamicImage::from(grey).into_rgb8()
@@ -1236,7 +1214,6 @@ fn an_odd_a_thin_and_a_see_through_gif_become_videos() {
             None,
         ),
         (vanishing(), "", Colour::WHITE, (40, 30), Some(white)),
-        // Frames that cover a part, and are cleared away in every way there is.
         (patchwork(), "", Colour::WHITE, (40, 30), Some(white)),
     ] {
         let made = raster(&format!("{TO_VIDEO}{more}"), &[&film]).expect("a video");
@@ -1330,7 +1307,6 @@ fn a_video_gives_up_quality_first_and_then_size_and_says_so() {
         let video = videos::read(&made.bytes);
         assert_eq!(video.size.0 < 600, smaller, "{}", made.line);
     }
-    // The limit is on the whole file, however often the loop is in it.
     let heavy = pictures::film((1200, 1200), 5, 5, pictures::noise);
     let made = raster(TO_VIDEO, &[&heavy]).expect("a video");
     assert!(made.bytes.len() <= MAX_OUTPUT_BYTES);
@@ -1355,7 +1331,6 @@ fn what_does_not_move_is_refused_with_the_command_that_makes_it_move() {
         refused,
         "chat-asset:1 is a GIF of one frame, so there is no video to make. Add another picture to it first: raster gif chat-asset:1 chat-asset:<another>. Then: raster convert chat-asset:<that GIF> --format mp4"
     );
-    // Each way on leads to a video.
     for (line, files) in [
         ("gif chat-asset:1 chat-asset:2", [&sheet, &one]),
         ("gif chat-asset:1 --grid 3x3", [&sheet, &one]),
@@ -1379,7 +1354,6 @@ fn what_does_not_move_is_refused_with_the_command_that_makes_it_move() {
     );
 }
 
-/// An SVG of 200x100 around `inside`.
 fn svg(inside: &str) -> String {
     format!(
         "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='200' height='100'>\n{inside}\n</svg>"
@@ -1419,7 +1393,6 @@ fn an_svg_is_drawn_at_the_width_asked_for_and_not_enlarged() {
     let (large, made) = drawn("convert chat-asset:1 --width 1600", &chart);
     assert_eq!(large.dimensions(), (1600, 900));
     assert!(made.line.starts_with("1600x900, PNG, "), "{}", made.line);
-    // An enlarged picture has soft edges; this bar goes from white to its colour within a pixel.
     let edge: Vec<_> = (102..107).map(|x| *large.get_pixel(x, 800)).collect();
     let (white, bar) = (Rgb([255; 3]), Rgb([0x33, 0x66, 0xCC]));
     assert_eq!(edge, [white, white, bar, bar, bar]);
@@ -1545,7 +1518,6 @@ fn an_svg_that_asks_for_too_many_pixels_is_refused_with_a_width_that_works() {
         let (_, advice) = refusal.split_once("smaller: raster ").expect("advice");
         assert!(raster(advice, &[file.as_bytes()]).is_ok(), "{advice}");
     }
-    // Even one pixel wide it is too much.
     let narrow = b"<svg width='1' height='60000000'/>";
     for line in ["convert chat-asset:1", "convert chat-asset:1 --width 1"] {
         assert_eq!(
@@ -1611,7 +1583,7 @@ fn what_an_svg_links_to_outside_itself_is_left_out_and_counted() {
     );
 }
 
-/// A signed link is a password, and what a command prints is kept in more places than the file.
+// A signed link is a password, and what a command prints is kept in more places than the file.
 #[test]
 fn no_part_of_a_link_in_an_svg_is_printed() {
     let link = "sftp://user:SECRET@files.example/SECRET/a.png?token=SECRET#SECRET";
@@ -1623,7 +1595,6 @@ fn no_part_of_a_link_in_an_svg_is_printed() {
         format!("<style>@import '{link}'; @font-face {{ src: url({link}) }}</style>"),
     ] {
         let linked = svg(&inside);
-        // The last two are refused, one for its size and one for a mistake after the link.
         let huge = linked.replace("width='200'", "width='900000'");
         let broken = linked.replace("</svg>", "");
         let mut printed = Vec::new();
@@ -1673,7 +1644,7 @@ fn missing_letters_are_reported_without_printing_the_label() {
     }
 }
 
-/// If the drawing library learns one of these, the help can lose a sentence.
+// If the drawing library learns one of these, the help can lose a sentence.
 #[test]
 fn a_css_variable_is_black_and_a_foreign_object_is_left_out_as_the_help_says() {
     let page = printed("convert --help");

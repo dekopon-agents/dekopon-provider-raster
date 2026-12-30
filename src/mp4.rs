@@ -1,29 +1,24 @@
-//! Writes the boxes of an MP4 with one silent H.264 track, its index before its data.
+// For WhatsApp compatibility we use H.264 Constrained Baseline without B-frames and put the index
+// before the data.
 use crate::{RasterError, options::Size};
 
-/// The units a delay is counted in.
 const TICKS_A_SECOND: u32 = 1000;
 const TICKS_A_CENTI: u32 = 10;
-/// Moves nothing: a picture is shown as it is stored.
 const AS_STORED: [u32; 9] = [0x1_0000, 0, 0, 0, 0x1_0000, 0, 0, 0, 0x4000_0000];
 const DOTS_AN_INCH: u32 = 72 << 16;
 
-/// One loop of H.264, a sample a frame. The first is the only key frame.
 #[derive(Default)]
 pub(crate) struct Loop {
     pub(crate) samples: Vec<Sample>,
-    /// The sequence and the picture parameters, which a player reads first.
     pub(crate) sequence: Vec<u8>,
     pub(crate) picture: Vec<u8>,
 }
 
 pub(crate) struct Sample {
-    /// Each unit after its length.
     pub(crate) bytes: Vec<u8>,
     pub(crate) centis: u16,
 }
 
-/// The loop's bytes, `plays` times over.
 pub(crate) fn file(size: Size, film: &Loop, plays: usize) -> Result<Vec<u8>, RasterError> {
     let [_, profile, limits, level, ..] = film.sequence[..] else {
         return Err(RasterError::Encode(

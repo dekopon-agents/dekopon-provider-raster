@@ -1,4 +1,3 @@
-//! Writes a picture or a GIF that keeps its limit, giving up quality first and then size.
 use crate::{
     RasterError,
     decode::see_through,
@@ -14,7 +13,6 @@ use image::{
     imageops,
 };
 
-/// How a picture that doesn't move is written.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Format {
     Jpeg,
@@ -30,25 +28,23 @@ impl Format {
     }
 }
 
-/// Below this a JPEG shows its blocks, so the size goes down instead.
+// Below this a JPEG shows its blocks, so the size goes down instead.
 const LEAST_QUALITY: u8 = 70;
-/// Nothing is worth looking at under this many pixels on its longer side.
 pub(crate) const SMALLEST_EDGE: u32 = 64;
-/// Above this many pixels, a sample of the rows tells whether a full try is worth its cost.
+// Above this many pixels, a sample of the rows tells whether a full try is worth its cost.
 const SAMPLED_PIXELS: u64 = 4_000_000;
 const SAMPLED_BANDS: usize = 8;
-/// A PNG above this many pixels leaves fuel for few tries, so its size goes down in large steps.
+// A PNG above this many pixels leaves fuel for few tries, so its size goes down in large steps.
 const COSTLY_PNG_PIXELS: u64 = 16_000_000;
 
-/// An encoded file, and the size that kept it within the limit.
 #[derive(Debug)]
 pub(crate) struct Fitted {
     pub(crate) bytes: Vec<u8>,
     pub(crate) size: Size,
 }
 
-/// Takes the picture, so that a large one and its copies never share the memory: each step drops
-/// what it read.
+// Takes the picture, so that a large one and its copies never share the memory: each step drops
+// what it read.
 pub(crate) fn resized(mut picture: DynamicImage, size: Size) -> Result<DynamicImage, RasterError> {
     let failed = |error: &dyn std::error::Error| RasterError::Encode(error.to_string());
     // A see-through pixel still has a colour, which must not bleed into its neighbours.
@@ -76,7 +72,6 @@ pub(crate) fn resized(mut picture: DynamicImage, size: Size) -> Result<DynamicIm
     Ok(picture)
 }
 
-/// Puts one colour behind the see-through parts.
 pub(crate) fn flattened(picture: DynamicImage, behind: Rgb<u8>) -> RgbImage {
     let DynamicImage::ImageRgba8(pixels) = picture else {
         return picture.into_rgb8();
@@ -87,7 +82,6 @@ pub(crate) fn flattened(picture: DynamicImage, behind: Rgb<u8>) -> RgbImage {
         let over = |front: u8, back: u8| {
             let mixed =
                 u16::from(front) * u16::from(alpha) + u16::from(back) * u16::from(255 - alpha);
-            // A weighted mean of two bytes is a byte.
             ((mixed + 127) / 255) as u8
         };
         let [r, g, b] = behind.0;
@@ -120,8 +114,8 @@ fn encode(
     Ok(out)
 }
 
-/// What a large picture's file would weigh, from eight bands of its rows. A PNG of 48 million
-/// pixels costs more than a whole call may use, and most of them could never fit.
+// What a large picture's file would weigh, from eight bands of its rows. A PNG of 48 million pixels
+// costs more than a whole call may use, and most of them could never fit.
 fn sampled_weight(
     picture: &DynamicImage,
     format: Format,
@@ -150,8 +144,6 @@ pub(crate) fn scale(bytes: usize, by: f64) -> usize {
     (bytes as f64 * by) as usize
 }
 
-/// Lowers a JPEG's quality to 70, then the size, until the file is within `limit`. Gives the
-/// quality that did it.
 pub(crate) fn still(
     mut picture: DynamicImage,
     format: Format,
@@ -190,7 +182,6 @@ pub(crate) fn still(
     }
 }
 
-/// The longer side likely to fit: always under the last one, and never under the smallest.
 pub(crate) fn smaller_edge(size: Size, bytes: usize, limit: usize) -> Result<u32, RasterError> {
     let edge = size.edge();
     if edge <= SMALLEST_EDGE {
@@ -201,39 +192,32 @@ pub(crate) fn smaller_edge(size: Size, bytes: usize, limit: usize) -> Result<u32
     Ok((likely as u32).clamp(SMALLEST_EDGE, edge - 1))
 }
 
-/// Leaves room, on each side, for a small picture taking more bytes for each pixel.
+// Leaves room, on each side, for a small picture taking more bytes for each pixel.
 pub(crate) const MARGIN: f64 = 0.93;
 
-/// One picture of a GIF, no larger than the GIF will be.
 pub(crate) struct Frame {
     pub(crate) picture: DynamicImage,
     pub(crate) centis: u16,
 }
 
 impl Frame {
-    /// Fits within a square of `edge`, like any other resize: a small picture stays as it is
-    /// until the GIF is smaller still.
     fn size(&self, edge: u32) -> Size {
         Size::new(self.picture.width(), self.picture.height()).within(Size::new(edge, edge))
     }
 }
 
-/// The smallest canvas that holds every frame.
 fn canvas(frames: &[Frame], edge: u32) -> Size {
     let sizes = frames.iter().map(|frame| frame.size(edge));
     sizes.fold(Size::new(1, 1), Size::and)
 }
 
-/// What kept a GIF or a video smaller than it was asked to be.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Held {
     Weight,
-    /// Drawing so many frames any larger would use up the fuel of the call.
     Fuel,
 }
 
 impl Held {
-    /// How the answer goes on after the size it was shrunk from.
     pub(crate) fn why(self, limit: usize, frames: &str) -> String {
         match self {
             Self::Weight => format!(" to fit {}", round_weight(limit)),
@@ -242,13 +226,11 @@ impl Held {
     }
 }
 
-/// A GIF is tried at this size first, to learn what its frames cost.
 const PROBE_EDGE: u32 = 640;
-/// Measured on the component, and rounded up: drawing a pixel, and learning colours from one.
+// Measured on the component, and rounded up: drawing a pixel, and learning colours from one.
 const DRAW_FUEL: u64 = 600;
 const LEARN_FUEL: u64 = 12_000;
 
-/// Makes the largest looping GIF of `frames` within `limit` and `fuel`, and says what held it.
 pub(crate) fn moving(
     frames: &[Frame],
     limit: usize,
@@ -304,15 +286,14 @@ pub(crate) fn moving(
     }
 }
 
-/// The longest side up to `asked` that passes, or the smallest worth looking at.
 fn largest(asked: u32, passes: impl Fn(u32) -> bool) -> u32 {
     let least = asked.min(SMALLEST_EDGE);
     let mut edges = (least..=asked).rev();
     edges.find(|edge| passes(*edge)).unwrap_or(least)
 }
 
-/// The box likely to fit, after one of `edge` gave `bytes`. The bytes follow the pixels of the
-/// pictures; the white around a small one weighs next to nothing.
+// The box likely to fit, after one of `edge` gave `bytes`. The bytes follow the pixels of the
+// pictures; the white around a small one weighs next to nothing.
 fn likely_box(frames: &[Frame], edge: u32, bytes: usize, limit: usize) -> u32 {
     let pixels = |edge| -> u64 { frames.iter().map(|frame| frame.size(edge).pixels()).sum() };
     let shrink = limit as f64 / bytes.max(1) as f64 * MARGIN * MARGIN;
@@ -327,19 +308,13 @@ fn draw_fuel(frames: &[Frame], size: Size) -> u64 {
 
 enum Written {
     Fits(Vec<u8>),
-    /// Stopped at the limit after `drawn` frames, with what the whole would have weighed.
-    Over {
-        bytes: usize,
-        drawn: u64,
-    },
+    Over { bytes: usize, drawn: u64 },
 }
 
-/// The colours of all frames are learned from this many pixels, at most `FRAME_SAMPLE` each.
 const FILM_SAMPLE: usize = 1_000_000;
 const FRAME_SAMPLE: usize = 90_000;
 const LEAST_SAMPLE: usize = 1_000;
 
-/// How many pixels of each frame its colours are learned from.
 fn sample(frames: usize) -> usize {
     (FILM_SAMPLE / frames.max(1)).clamp(LEAST_SAMPLE, FRAME_SAMPLE)
 }
@@ -391,9 +366,9 @@ fn write_gif(frames: &[Frame], size: Size, limit: usize) -> Result<Written, Rast
     })
 }
 
-/// 256 colours for one frame. Learning them from every pixel, and searching them for every pixel,
-/// would cost more than everything else together. So learn from a sample spread over the picture,
-/// and remember each search.
+// 256 colours for one frame. Learning them from every pixel, and searching them for every pixel,
+// would cost more than everything else together. So learn from a sample spread over the picture,
+// and remember each search.
 fn palettise(picture: &RgbImage, sample: usize) -> (Vec<u8>, Vec<u8>) {
     let step = (picture.pixels().len() / sample).max(1) | 1;
     let learned = picture.pixels().step_by(step);
@@ -411,10 +386,7 @@ fn palettise(picture: &RgbImage, sample: usize) -> (Vec<u8>, Vec<u8>) {
         .map(|Rgb([red, green, blue])| {
             let key =
                 usize::from(red >> 3) << 11 | usize::from(green >> 2) << 5 | usize::from(blue >> 3);
-            *known[key].get_or_insert_with(|| {
-                // 256 colours, so an index is a byte.
-                colours.index_of(&[*red, *green, *blue, 255]) as u8
-            })
+            *known[key].get_or_insert_with(|| colours.index_of(&[*red, *green, *blue, 255]) as u8)
         })
         .collect();
     (indices, colours.color_map_rgb())

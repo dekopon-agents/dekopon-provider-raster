@@ -1,4 +1,3 @@
-//! The built component under the limits it is meant to run with.
 use dekopon_broker_host::{
     BrokerHostError, BrokerHostLimits, BrokerHostOptions, BrokerProviderRegistry,
     asset::AssetInputs,
@@ -35,7 +34,7 @@ struct Broker {
     _files: tempfile::TempDir,
 }
 
-/// One for all tests: compiling the component is the slow part.
+// One for all tests: compiling the component is the slow part.
 fn broker() -> &'static Broker {
     static BROKER: OnceLock<Broker> = OnceLock::new();
     BROKER.get_or_init(|| {
@@ -71,12 +70,9 @@ fn broker() -> &'static Broker {
     })
 }
 
-/// What an agent and the gateway get back from one command.
 #[derive(Debug)]
 pub struct Answer {
-    /// The line it prints, or the refusal.
     pub text: String,
-    /// What a command that worked says beside its answer.
     pub aside: String,
     pub failed: bool,
     pub files: Vec<(String, Vec<u8>)>,
@@ -85,12 +81,10 @@ pub struct Answer {
     pub memory: u64,
 }
 
-/// Runs a `raster` command line; `files` are `chat-asset:1` onwards.
 pub fn run(line: &str, files: &[&[u8]]) -> Answer {
     replay(line, files, None)
 }
 
-/// The same, when the gateway still has `earlier` results of the first file.
 pub fn replay(line: &str, files: &[&[u8]], earlier: Option<Vec<DerivedAsset>>) -> Answer {
     let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
     let CommandRunOutcome::Proposed {

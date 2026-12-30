@@ -1,4 +1,3 @@
-//! Draws an SVG with one built-in font, and with nothing from outside the file.
 use crate::{RasterError, options::Size};
 use image::RgbaImage;
 use resvg::{
@@ -13,14 +12,13 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-/// Liberation Sans. Its letters are as wide as those of Arial and Helvetica, which most charts are
-/// laid out for.
+// Liberation Sans. Its letters are as wide as those of Arial and Helvetica, which most charts are
+// laid out for.
 const FONT: &[u8] = include_bytes!("../fonts/LiberationSans-Regular.ttf");
-/// Elements within elements. Each level takes some of the call stack, and usvg's own limit of 1024
-/// is more than a component has room for.
+// Elements within elements. Each level takes some of the call stack, and usvg's own limit of 1024
+// is more than a component has room for.
 const MAX_DEPTH: u32 = 200;
 
-/// The built-in font, whatever font a label asks for.
 #[derive(Default)]
 struct OneFont {
     missing_letters: AtomicBool,
@@ -42,7 +40,6 @@ impl FontResolver for OneFont {
     }
 }
 
-/// An SVG that was read and not yet drawn.
 #[derive(Debug)]
 pub(crate) struct Drawing {
     tree: Tree,
@@ -55,7 +52,6 @@ impl Drawing {
     pub(crate) fn read(source: &str, bytes: &[u8]) -> Result<Self, RasterError> {
         let mistake = |cause: String, at: TextPos| RasterError::SvgMistake {
             source: source.to_owned(),
-            // The refusal names the place itself.
             cause: cause.replace(&format!(" at {at}"), ""),
             line: at.row,
             column: at.col,
@@ -70,7 +66,6 @@ impl Drawing {
         };
         let document = Document::parse_with_options(text, options).map_err(|error| {
             let at = match error {
-                // These say they are at the start.
                 XmlError::UnclosedRootNode
                 | XmlError::UnexpectedEndOfStream
                 | XmlError::NoRootNode => end_of(text.trim_end()),
@@ -113,7 +108,6 @@ impl Drawing {
         })
     }
 
-    /// Its own size, or the one with this width and the same shape.
     pub(crate) fn size(&self, width: Option<NonZeroU32>) -> Size {
         let own = self.tree.size();
         // A cast from a float stops at the largest u32.
@@ -127,7 +121,6 @@ impl Drawing {
         }
     }
 
-    /// `None` for a size no canvas can have.
     pub(crate) fn draw(&self, size: Size) -> Option<RgbaImage> {
         let own = self.tree.size();
         let scale = Transform::from_scale(
@@ -139,7 +132,6 @@ impl Drawing {
         RgbaImage::from_raw(size.width, size.height, canvas.take_demultiplied())
     }
 
-    /// Says how many links were skipped and where they begin, if there were any.
     pub(crate) fn skipped(&self, source: &str) -> Option<String> {
         let Outside { links, line } = self.outside?;
         let links = match links {
@@ -152,7 +144,6 @@ impl Drawing {
     }
 }
 
-/// Whether the first element is an `svg`. What comes after it can still be wrong.
 pub(crate) fn is_svg(bytes: &[u8]) -> bool {
     let mut rest = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     loop {
@@ -176,20 +167,17 @@ pub(crate) fn is_svg(bytes: &[u8]) -> bool {
     };
     let ends = |byte: &u8| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/' | b'[');
     let name = name.split(ends).next().unwrap_or_default();
-    // It may have a prefix, as in `svg:svg`.
     name.rsplit(|byte| *byte == b':').next() == Some(b"svg")
 }
 
-/// What was left out because it is outside the file. A link can hold a password or a token, so
-/// nothing here has its text.
+// What was left out because it is outside the file. A link can hold a password or a token, so
+// nothing here has its text.
 #[derive(Clone, Copy, Debug)]
 struct Outside {
     links: usize,
-    /// Where the tag with the first one starts.
     line: u32,
 }
 
-/// Links to pictures, parts of other files, styles and fonts.
 fn outside(document: &Document) -> Option<Outside> {
     let mut found: Option<Outside> = None;
     for node in document.descendants() {
@@ -238,7 +226,6 @@ fn is_outside(link: &str) -> bool {
     !(link.is_empty() || link.starts_with('#') || data)
 }
 
-/// Counts `url(...)`, and `@import` with only a name in quotes.
 fn style_links(style: &str) -> usize {
     let quotes = ['"', '\''];
     let style = style.to_ascii_lowercase();
@@ -255,7 +242,6 @@ fn style_links(style: &str) -> usize {
     urls.chain(imports).filter(|link| is_outside(link)).count()
 }
 
-/// The place just after a text, counted as an editor counts.
 fn end_of(text: &str) -> TextPos {
     let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
     let last = text.rsplit('\n').next().unwrap_or_default();

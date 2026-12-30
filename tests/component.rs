@@ -1,4 +1,3 @@
-//! Whole command lines on the built component, under 100 billion fuel and 512 MiB.
 #![allow(clippy::expect_used, clippy::panic)]
 
 mod live;
@@ -26,7 +25,6 @@ fn size(answer: &Answer) -> (u32, u32) {
     (picture.width(), picture.height())
 }
 
-/// Each frame with its delay in milliseconds.
 fn frames(bytes: &[u8]) -> Vec<(RgbImage, u32)> {
     let decoder = GifDecoder::new(Cursor::new(bytes)).expect("a GIF");
     let frames = decoder.into_frames().collect_frames().expect("its frames");
@@ -91,7 +89,6 @@ fn a_photo_is_resized_and_a_small_one_is_not_enlarged() {
 #[test]
 fn a_sideways_photo_comes_out_upright_without_its_metadata_and_is_made_once() {
     let mut stored = RgbImage::from_pixel(300, 200, Rgb([20, 20, 200]));
-    // Turn 6 shows the stored left edge at the top.
     image::imageops::replace(
         &mut stored,
         &RgbImage::from_pixel(60, 200, Rgb([220, 20, 20])),
@@ -257,7 +254,6 @@ fn a_108_megapixel_photo_of_a_sign_can_be_read_from_its_smaller_copy() {
         let line = format!("convert chat-asset:1 --width {width}");
         picture(&run(&line, &[pictures::sign().as_bytes()])).into_rgb8()
     };
-    // The sign is in the middle, and its letters are 150 pixels high.
     let mut upright = pictures::photo(12000, 9000, 1);
     image::imageops::replace(&mut upright, &sign(1800), 5100, 3600);
     let photo = pictures::jpeg(&upright);
@@ -342,7 +338,6 @@ fn a_sheet_of_frames_becomes_a_gif_within_the_live_limits() {
 
     // The largest picture an image service returns, in the most cells.
     let largest = pictures::photo(3840, 2160, 1);
-    // As much as raster reads at once.
     let huge = pictures::jpeg(&pictures::photo(8000, 6000, 1));
     let largest = pictures::png(&largest);
     std::thread::scope(|scope| {
@@ -397,7 +392,6 @@ fn a_photo_joins_a_long_gif_within_the_live_limits() {
                 "gif chat-asset:1 chat-asset:2 --max-bytes 5MB",
             ),
             ((320, 240), 240, "gif chat-asset:1 chat-asset:2"),
-            // As much as one GIF may hold: 1000 frames and 100 million pixels.
             ((480, 208), 999, "gif chat-asset:1 chat-asset:3"),
         ] {
             let photo = &photo;
@@ -487,7 +481,7 @@ fn a_gif_of_nine_frames_becomes_a_video_that_shows_them_as_it_does() {
 
 #[test]
 fn a_long_a_large_and_a_noisy_gif_become_videos_within_the_live_limits() {
-    /// Noise in eight colours: as many bytes as a GIF of this size may have.
+    // Noise in eight colours: as many bytes as a GIF of this size may have.
     fn noise(x: u32, y: u32, frame: u32) -> u8 {
         pictures::noise(x, y, frame) & 0x92
     }
@@ -511,7 +505,6 @@ fn a_long_a_large_and_a_noisy_gif_become_videos_within_the_live_limits() {
             pictures::ball,
             "1372x1372, 6 frames, played 20 times, 6.0 s, ",
         ),
-        // The most pixels a GIF may have: all new in every frame, only in the last ones, or never.
         ((2000, 2000), 25, noise, ""),
         ((2000, 2000), 25, late, ""),
         ((2000, 2000), 25, still, ""),
@@ -528,7 +521,6 @@ fn a_long_a_large_and_a_noisy_gif_become_videos_within_the_live_limits() {
                 assert!(answer.text.starts_with(says), "{}", answer.text);
                 assert_eq!(video.frames.len() % frames as usize, 0);
                 assert!(video.millis >= 6_000);
-                // Noise comes out smaller, and still large enough to look at.
                 let (width, height) = video.size;
                 assert!(width.max(height) > 70, "{}", answer.text);
             });
@@ -554,7 +546,6 @@ fn a_chart_becomes_a_png_with_every_label_within_the_live_limits() {
     assert!(answer.text.starts_with("800x450, PNG, ") && answer.aside.is_empty());
     pictures::assert_every_label(&picture(&answer).into_rgb8());
 
-    // As much as raster draws at once.
     let answer = run("convert chat-asset:1 --width 9450", &[chart.as_bytes()]);
     within_limits(&answer);
     assert_eq!(size(&answer), (9450, 5316));
@@ -590,7 +581,6 @@ fn an_svg_that_names_an_outside_picture_is_drawn_without_it_and_stderr_says_only
     let line = plain.text.trim_end();
     let line = format!("{line}, without what the SVG links to outside itself\n");
     assert_eq!(answer.text, line);
-    // The link is a secret when it is signed, so no part of it is printed.
     let last = linked.lines().count();
     let says = format!(
         "chat-asset:1 is drawn without what it links to, because raster opens nothing outside an SVG: 1 link, in the tag on line {last}. A picture shows if it is inside the SVG, as a data: link\n"
@@ -601,7 +591,6 @@ fn an_svg_that_names_an_outside_picture_is_drawn_without_it_and_stderr_says_only
     let earlier = first.derived.expect("a result to reuse");
     let again = replay(command, &[linked.as_bytes()], Some(vec![earlier]));
     assert!(again.files.is_empty(), "made again: {}", again.text);
-    // Its stderr is not kept, so the answer has to say it.
     assert!(again.text.starts_with(&line), "{}", again.text);
     assert_eq!(
         run("identify chat-asset:1", &[linked.as_bytes()]).aside,

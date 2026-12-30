@@ -1,4 +1,3 @@
-//! Reads an MP4 back, box by box, and decodes every frame in it.
 #![allow(
     dead_code,
     reason = "the unit and the component tests share this, and each uses a part"
@@ -7,22 +6,16 @@ use image::{Rgb, RgbImage};
 use rusty_h264_decoder::Decoder;
 
 pub struct Video {
-    /// The outermost boxes, in order.
     pub boxes: Vec<String>,
     pub size: (u32, u32),
-    /// The profile, its limits and the level.
     pub profile: [u8; 3],
-    /// What each frame is coded as: `I` stands alone, `P` looks back.
     pub kinds: String,
-    /// The frames a player may start at, counted from one.
     pub keys: Vec<u32>,
-    /// Each frame with its milliseconds.
     pub frames: Vec<(RgbImage, u32)>,
     pub millis: u32,
 }
 
 impl Video {
-    /// The frames of one loop, after a look at every other loop being the same.
     pub fn one_of(&self, plays: usize) -> &[(RgbImage, u32)] {
         assert_eq!(self.frames.len() % plays, 0);
         let mut loops = self.frames.chunks(self.frames.len() / plays);
@@ -54,7 +47,6 @@ fn within<'a>(bytes: &'a [u8], path: &str) -> &'a [u8] {
     })
 }
 
-/// The rows of a table, which start after its flags and its count.
 fn rows(table: &[u8], start: usize, columns: usize) -> Vec<Vec<u32>> {
     let count = word(table, start - 4) as usize;
     let words: Vec<u32> = (0..count * columns)
@@ -64,7 +56,6 @@ fn rows(table: &[u8], start: usize, columns: usize) -> Vec<Vec<u32>> {
     words.chunks(columns).map(<[u32]>::to_vec).collect()
 }
 
-/// The second number of a slice says its kind; each is written as so many zeros, then as many bits.
 fn kind(slice: &[u8]) -> char {
     let mut bits = slice[1..]
         .iter()
@@ -82,7 +73,6 @@ pub fn read(file: &[u8]) -> Video {
     let outer = boxes(file).into_iter().map(|(name, _)| name).collect();
     let track = within(file, "moov/trak");
     let table = within(track, "mdia/minf/stbl");
-    // One entry, whose own fields come before the box of its parameters.
     let entry = &within(table, "stsd")[8..];
     let size = word(entry, 8 + 24);
     let parameters = within(&entry[8 + 78..], "avcC");
@@ -144,7 +134,6 @@ pub fn read(file: &[u8]) -> Video {
     }
 }
 
-/// How far apart two pictures of one size are: the mean over every level of every pixel.
 pub fn apart(one: &RgbImage, other: &RgbImage) -> f64 {
     assert_eq!(one.dimensions(), other.dimensions());
     let sum: u64 = one

@@ -1,4 +1,3 @@
-//! Reads a picture upright, and a GIF frame by frame.
 use crate::{
     LARGEST_GIF, MAX_GIF_FRAMES, MAX_GIF_PIXELS, MAX_PIXELS, RasterError,
     error::Reading,
@@ -18,7 +17,6 @@ use std::{
     num::{NonZeroU32, NonZeroU64},
 };
 
-/// What a file is, by what is in it.
 #[derive(Debug)]
 pub(crate) enum Stored {
     Coded(Codec),
@@ -26,7 +24,6 @@ pub(crate) enum Stored {
     Svg(Box<Drawing>),
 }
 
-/// The formats that are read as pixels in one go.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Codec {
     Jpeg,
@@ -34,26 +31,19 @@ pub(crate) enum Codec {
     WebP,
 }
 
-/// Whether a picture moves. A GIF of one frame is a still like the others.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Motion {
     Still,
-    Gif {
-        frames: u64,
-        centis: u64,
-    },
-    /// An animated PNG or WebP, whose first picture is the one read.
+    Gif { frames: u64, centis: u64 },
     FirstOnly,
 }
 
-/// Playing a GIF costs fuel for every pixel of every frame, so a longer one shows its beginning.
+// Playing a GIF costs fuel for every pixel of every frame, so a longer one shows its beginning.
 const MOST_PLAYED: u64 = 1_000_000_000;
 
-/// What a file says about itself, before its pixels are read.
 #[derive(Debug)]
 pub(crate) struct Header {
     pub(crate) stored: Stored,
-    /// As people see it, with the photo's turn applied. An SVG is drawn at this size.
     pub(crate) size: Size,
     pub(crate) reading: Reading,
     pub(crate) motion: Motion,
@@ -71,23 +61,19 @@ impl Header {
         self.size.pixels().saturating_mul(self.frames())
     }
 
-    /// The grid that cuts it: none for a GIF, which has its frames already.
     pub(crate) fn grid(&self, asked: Option<Grid>) -> Option<Grid> {
         asked.filter(|_| !matches!(self.stored, Stored::Gif))
     }
 
-    /// Whether `raster gif` takes it, with nothing else beside it.
     pub(crate) fn joins(&self) -> bool {
         self.frames() <= MAX_GIF_FRAMES && self.pixels() <= MAX_GIF_PIXELS
     }
 
-    /// The frames worth playing to look at it: all of them, unless the GIF is very long.
     pub(crate) fn played(&self) -> u64 {
         let most = MOST_PLAYED / self.size.pixels().max(1);
         self.frames().min(most).max(1)
     }
 
-    /// `width` is for an SVG, which has pixels only once it is drawn.
     pub(crate) fn read(
         source: &str,
         bytes: &[u8],
@@ -191,7 +177,7 @@ fn coded_size(
     Ok((size, motion, reading))
 }
 
-/// A decoder that can halve a JPEG, which `image` has none of. It has read as far as the size.
+// A decoder that can halve a JPEG, which `image` has none of. It has read as far as the size.
 fn large_jpeg<'a>(
     source: &str,
     bytes: &'a [u8],
@@ -203,8 +189,8 @@ fn large_jpeg<'a>(
     Ok((decoder, info))
 }
 
-/// The JPEG as it is stored, at half its size. The format allows that without ever holding the
-/// whole picture.
+// The JPEG as it is stored, at half its size. The format allows that without ever holding the whole
+// picture.
 fn halved(source: &str, bytes: &[u8]) -> Result<DynamicImage, RasterError> {
     let (mut decoder, info) = large_jpeg(source, bytes)?;
     let (width, height) = decoder
@@ -221,7 +207,7 @@ fn halved(source: &str, bytes: &[u8]) -> Result<DynamicImage, RasterError> {
     picture.ok_or_else(|| damaged(source)("its pixels are not all there"))
 }
 
-/// Browsers show a frame with next to no delay for a tenth of a second.
+// Browsers show a frame with next to no delay for a tenth of a second.
 pub(crate) fn shown_for(centis: u16) -> u16 {
     if centis < 2 { 10 } else { centis }
 }
@@ -243,14 +229,13 @@ fn stored(source: &str, bytes: &[u8]) -> Result<Stored, RasterError> {
         Ok(ImageFormat::Png) => Ok(Stored::Coded(Codec::Png)),
         Ok(ImageFormat::WebP) => Ok(Stored::Coded(Codec::WebP)),
         Ok(ImageFormat::Gif) => Ok(Stored::Gif),
-        // The guess names other formats raster has no reader for; the refusal is the same.
         Ok(_) | Err(_) if heic(bytes) => Err(RasterError::Heic { source }),
         Ok(_) | Err(_) => Err(RasterError::NotAPicture { source }),
     }
 }
 
-/// The brands of an ISO media file: the main one, a version, then the compatible ones. An AVIF
-/// may call itself `mif1` too, and the HEIC command can't read it.
+// The brands of an ISO media file: the main one, a version, then the compatible ones. An AVIF may
+// call itself `mif1` too, and the HEIC command can't read it.
 fn heic(bytes: &[u8]) -> bool {
     let Some((length, rest)) = bytes.split_first_chunk::<4>() else {
         return false;
@@ -309,8 +294,8 @@ fn decoder<'a>(
     })
 }
 
-/// The whole picture, upright, in 8-bit RGB, or RGBA where some of it is see-through. A GIF gives
-/// its first frame, and a JPEG too large to hold comes at half its size.
+// Normalize transparent pictures to RGBA8 because `flattened` drops alpha from every other pixel
+// format without applying the background.
 pub(crate) fn picture(
     source: &str,
     header: &Header,
@@ -363,8 +348,8 @@ pub(crate) fn see_through(picture: &DynamicImage) -> bool {
     picture.color().has_alpha()
 }
 
-/// Whether any frame of a GIF lets something through, of those worth playing: one that starts
-/// opaque can still clear a part later.
+// Whether any frame of a GIF lets something through, of those worth playing: one that starts opaque
+// can still clear a part later.
 pub(crate) fn see_through_film(
     source: &str,
     header: &Header,
@@ -386,7 +371,7 @@ fn opaque(pixels: &RgbaImage) -> bool {
     pixels.pixels().all(|pixel| pixel.0[3] == 255)
 }
 
-/// Many opaque pictures are stored with an alpha channel that says nothing.
+// Many opaque pictures are stored with an alpha channel that says nothing.
 pub(crate) fn without_idle_alpha(picture: DynamicImage) -> DynamicImage {
     match picture {
         DynamicImage::ImageRgba8(pixels) if opaque(&pixels) => {
@@ -396,8 +381,8 @@ pub(crate) fn without_idle_alpha(picture: DynamicImage) -> DynamicImage {
     }
 }
 
-/// The part of `picture` that `crop` covers, cut at the picture's edge as ImageMagick does. The
-/// crop counts the pixels of the file, also where `picture` has half of them.
+// The part of `picture` that `crop` covers, cut at the picture's edge as ImageMagick does. The crop
+// counts the pixels of the file, also where `picture` has half of them.
 pub(crate) fn cut(
     source: &str,
     header: &Header,
@@ -427,8 +412,6 @@ pub(crate) fn cut(
     Ok(without_idle_alpha(part))
 }
 
-/// Plays a GIF: each `advance` draws the next frame on the canvas, over what stays of the last.
-/// Only the canvas is in memory, however long the GIF is.
 pub(crate) struct Film {
     source: String,
     decoder: gif::Decoder<Cursor<Vec<u8>>>,
@@ -436,7 +419,6 @@ pub(crate) struct Film {
     after: Afterwards,
 }
 
-/// What happens to a frame before the next is drawn.
 enum Afterwards {
     Stay,
     Clear { left: u32, top: u32, size: Size },
@@ -465,7 +447,6 @@ impl Film {
         })
     }
 
-    /// Draws the next frame and gives the delay stored with it, or `None` after the last.
     pub(crate) fn advance(&mut self) -> Result<Option<u16>, RasterError> {
         match std::mem::replace(&mut self.after, Afterwards::Stay) {
             Afterwards::Stay => {}
@@ -516,7 +497,7 @@ impl Film {
     }
 }
 
-/// An index past the palette's end draws nothing.
+// An index past the palette's end draws nothing.
 fn palette(colours: &[u8]) -> [Rgba<u8>; 256] {
     let mut table = [CLEAR; 256];
     for (entry, [red, green, blue]) in table.iter_mut().zip(colours.as_chunks::<3>().0) {

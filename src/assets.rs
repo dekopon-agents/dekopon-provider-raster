@@ -1,4 +1,3 @@
-//! Files in and reusable files out, through the broker's handles.
 use crate::{MAX_INPUT_BYTES, RasterError};
 use dekopon_provider_sdk::{asset::Encoding, provider::Assets};
 
@@ -18,7 +17,6 @@ pub(crate) fn read(assets: &Assets, source: &str) -> Result<Vec<u8>, RasterError
     handle.read_all().map_err(RasterError::Broker)
 }
 
-/// Joins the chat's files. Sending it is another command's job.
 pub(crate) fn attach(assets: &Assets, content_type: &str, bytes: &[u8]) -> Result<(), RasterError> {
     let writer = assets
         .allocate(content_type, Encoding::Identity)

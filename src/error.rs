@@ -1,4 +1,3 @@
-//! Every way a command fails. Each says what to type next, where something can be typed.
 use crate::{
     LARGEST_GIF, MAX_GIF_FRAMES, MAX_GIF_PIXELS, MAX_INPUT_BYTES, MAX_JPEG_PIXELS, MAX_PIXELS,
     SMALLEST_CELL, STILL_FRAMES,
@@ -10,26 +9,20 @@ use dekopon_provider_sdk::{
 };
 use std::{fmt, io, num::NonZeroU32};
 
-/// Why there is nothing to make a video of.
 #[derive(Clone, Copy, Debug)]
 pub enum Motionless {
     Picture,
-    /// `--grid` cuts pictures, not GIFs.
     GifOfOneFrame,
-    /// An animated PNG or WebP.
     FirstOnly,
 }
 
-/// How a picture's pixels are read, which decides how many it may have.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Reading {
     Whole,
-    /// Whole, with 16 bits a colour: this many bytes a pixel.
     Deep(u8),
-    /// A JPEG that wouldn't fit whole, at half its size.
     Halved,
-    /// A JPEG that wouldn't fit and isn't halved. A progressive one takes as much memory either
-    /// way, and a CMYK one has colours the smaller copy can't keep.
+    // A JPEG that wouldn't fit and isn't halved. A progressive one takes as much memory either way,
+    // and a CMYK one has colours the smaller copy can't keep.
     WholeJpeg,
 }
 
@@ -46,7 +39,6 @@ impl Reading {
 
 #[derive(Debug)]
 pub enum RasterError {
-    /// The broker refused to open, read, write or attach a file.
     Broker(AssetError),
     TooHeavy {
         source: String,
@@ -67,26 +59,21 @@ pub enum RasterError {
         size: Size,
         reading: Reading,
     },
-    /// A GIF is made of whole pictures, and this JPEG is read at half its size.
     TooLargeForGif {
         source: String,
         size: Size,
     },
-    /// Not well-formed, or without a size. It is read to `line` and `column`.
     SvgMistake {
         source: String,
         cause: String,
         line: u32,
         column: u32,
     },
-    /// An SVG, at its own size or at the `--width` asked for. `width` is one that fits, which an
-    /// SVG of an extreme shape has none of.
     DrawnTooLarge {
         source: String,
         size: Size,
         width: Option<NonZeroU32>,
     },
-    /// `--width` was given for a picture that has pixels already. `bounds` has that width.
     WidthOfPixels {
         source: String,
         bounds: Size,
@@ -96,7 +83,6 @@ pub enum RasterError {
         crop: Crop,
         size: Size,
     },
-    /// The grid leaves cells too small to show anything.
     GridTooFine {
         source: String,
         grid: Grid,
@@ -105,24 +91,19 @@ pub enum RasterError {
     SeeThrough {
         source: String,
     },
-    /// A video was asked of a picture that doesn't move, or of an animation raster reads only the
-    /// first picture of.
     NoVideo {
         source: String,
         why: Motionless,
     },
-    /// One GIF is too long to join another, or to become a video.
     GifTooLong {
         source: String,
         frames: u64,
         pixels: u64,
     },
-    /// The files have too many frames together; `longest` has the most.
     TooManyFramesTogether {
         longest: String,
         frames: u64,
     },
-    /// The files are too much together. Shrinking `largest` to `bounds` makes room.
     TooManyPixelsTogether {
         largest: String,
         moving: bool,

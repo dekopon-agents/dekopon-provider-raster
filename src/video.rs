@@ -1,5 +1,3 @@
-//! Turns the frames of a GIF into H.264 that keeps its limit, giving up quality first and then
-//! size.
 use crate::{
     RasterError,
     encode::{Held, MARGIN, SMALLEST_EDGE, resized, scale, smaller_edge},
@@ -10,29 +8,27 @@ use image::{DynamicImage, GrayImage, RgbImage, imageops};
 use rusty_h264_common::YuvFrame;
 use rusty_h264_encoder::{Encoder, EncoderConfig};
 
-/// A GIF loops and a video in a chat plays once, so the loop is repeated for at least this long.
+// A GIF loops and a video in a chat plays once, so the loop is repeated for at least this long.
 const LEAST_CENTIS: u64 = 600;
-/// The quantiser: six steps more halve the bytes. Past the coarsest, blocks show, so the size goes
-/// down instead.
+// The quantiser: six steps more halve the bytes. Past the coarsest, blocks show, so the size goes
+// down instead.
 const USUAL_QUANTISER: u8 = 26;
 const COARSEST_QUANTISER: u8 = 36;
 const HALVING_STEPS: f64 = 6.0;
-/// What a pixel costs, measured on the component over drawings, photos, zooms and noise, and rounded
-/// up: in the key frame; in a block that is as it was in the frame before; in one that is not; in
-/// one that is a single new colour, which is searched for in vain; and when it is resized.
+// What a pixel costs, measured on the component over drawings, photos, zooms and noise, and rounded
+// up: in the key frame; in a block that is as it was in the frame before; in one that is not; in
+// one that is a single new colour, which is searched for in vain; and when it is resized.
 const KEY_FUEL: u64 = 3_400;
 const SAME_FUEL: u64 = 160;
 const CHANGED_FUEL: u64 = 550;
 const FLAT_FUEL: u64 = 1_200;
 const RESIZE_FUEL: u64 = 50;
-/// What each byte adds that comes out, and the most that a pixel ever takes.
+// What each byte adds that comes out, and the most that a pixel ever takes.
 const BYTE_FUEL: u64 = 20_000;
 const MOST_FUEL: u64 = 3_800;
-/// H.264 codes a frame in blocks of this many pixels a side.
+// H.264 codes a frame in blocks of this many pixels a side.
 const BLOCK: usize = 16;
 
-/// One frame of a video, in the colours H.264 stores: brightness for each pixel, and colour for
-/// each two by two.
 pub(crate) struct Shot {
     planes: YuvFrame,
     centis: u16,
@@ -43,7 +39,6 @@ impl Shot {
         let size = even(Size::new(picture.width(), picture.height()));
         let widened;
         let picture = if picture.width().min(picture.height()) < 2 {
-            // Two of the one row or column.
             let nearest = imageops::FilterType::Nearest;
             widened = imageops::resize(picture, size.width, size.height, nearest);
             &widened
@@ -87,7 +82,6 @@ impl Shot {
     }
 
     fn size(&self) -> Size {
-        // Made from two `u32`, or from a smaller one.
         Size::new(self.planes.width as u32, self.planes.height as u32)
     }
 
@@ -112,7 +106,6 @@ impl Shot {
         })
     }
 
-    /// What it cost to code this frame in `bytes`, after the one `before`.
     fn fuel(&self, before: Option<&Self>, bytes: usize) -> u64 {
         let pixels = self.size().pixels();
         let Some(before) = before else {
@@ -149,36 +142,31 @@ impl Shot {
     }
 }
 
-/// H.264 has even sides only, so an odd one loses its last row or column.
+// H.264 has even sides only, so an odd one loses its last row or column.
 pub(crate) fn even(size: Size) -> Size {
     let side = |side: u32| (side & !1).max(2);
     Size::new(side(size.width), side(size.height))
 }
 
-/// A finished file, and what it took to keep it within the limit.
 pub(crate) struct Video {
     pub(crate) bytes: Vec<u8>,
     pub(crate) size: Size,
     pub(crate) plays: usize,
     pub(crate) centis: u64,
-    /// Whether it had to be coarser than usual.
     pub(crate) coarser: bool,
     pub(crate) held: Held,
 }
 
-/// Makes the best video of `shots` within `limit` and `fuel`, and says what held it.
 pub(crate) fn video(shots: &[Shot], limit: usize, mut fuel: u64) -> Result<Video, RasterError> {
     let asked = shots.first().map_or(Size::new(2, 2), Shot::size);
     let once: u64 = shots.iter().map(|shot| u64::from(shot.centis)).sum();
     let plays = LEAST_CENTIS.div_ceil(once.max(1)).max(1);
-    // At most `LEAST_CENTIS`.
     let plays = plays as usize;
     let resizing = asked.pixels() * shots.len() as u64 * RESIZE_FUEL;
     let mut size = asked;
     let mut smaller: Vec<Shot> = Vec::new();
     let mut quantiser = USUAL_QUANTISER;
     let mut held = Held::Weight;
-    // The last quantiser that was over the limit at this size, and its bytes.
     let mut finer = None;
     let mut kept: Option<Video> = None;
     loop {
@@ -232,7 +220,6 @@ pub(crate) fn video(shots: &[Shot], limit: usize, mut fuel: u64) -> Result<Video
         fuel = fuel.saturating_sub(over.spent);
         let mut edge = size.edge();
         if !least && over.fuel > share(fuel) {
-            // Fuel follows the pixels, as bytes do.
             let millions = |fuel: u64| (fuel / 1_000_000) as usize;
             let room = share(fuel.saturating_sub(resizing));
             edge = smaller_edge(size, millions(over.fuel), millions(room))?;
@@ -246,7 +233,6 @@ pub(crate) fn video(shots: &[Shot], limit: usize, mut fuel: u64) -> Result<Video
         } else if bytes > limit {
             finer = Some((quantiser, over.bytes));
             let times = bytes as f64 / (limit as f64 * MARGIN);
-            // A cast from a float stops at the largest byte.
             let steps = (times.log2() * HALVING_STEPS).ceil().max(1.0) as u8;
             quantiser = quantiser.saturating_add(steps).min(COARSEST_QUANTISER);
         }
@@ -257,22 +243,20 @@ pub(crate) fn video(shots: &[Shot], limit: usize, mut fuel: u64) -> Result<Video
     }
 }
 
-/// The quantiser likely to fill the limit, when one was over it and a coarser one well under: how
-/// fast the bytes fall with each step differs from drawing to photo.
+// The quantiser likely to fill the limit, when one was over it and a coarser one well under: how
+// fast the bytes fall with each step differs from drawing to photo.
 fn between((finer, over): (u8, usize), (coarser, under): (u8, usize), limit: usize) -> u8 {
     let halvings = |more: f64, less: usize| (more / less.max(1) as f64).log2();
     let steps = f64::from(coarser - finer) / halvings(over as f64, under);
     let back = steps * halvings(limit as f64 * MARGIN, under);
-    // A cast from a float stops at zero.
     coarser.saturating_sub(back as u8).max(finer + 1)
 }
 
-/// What one try may use, so that another can follow it.
+// What one try may use, so that another can follow it.
 fn share(fuel: u64) -> u64 {
     fuel / 8 * 7
 }
 
-/// Where a try stops.
 struct Bounds {
     bytes: Option<usize>,
     fuel: Option<u64>,
@@ -283,15 +267,12 @@ enum Written {
     Over(Over),
 }
 
-/// What the whole would likely have weighed and cost, and what was spent to learn that.
 struct Over {
     bytes: usize,
     fuel: u64,
     spent: u64,
 }
 
-/// Encodes one loop and writes it `plays` times. It stops as soon as the frames so far say that the
-/// whole will be over its bounds.
 fn write(
     film: &[Shot],
     size: Size,
@@ -309,7 +290,6 @@ fn write(
     let failed = |error: rusty_h264_encoder::EncodeError| RasterError::Encode(error.to_string());
     let mut encoder = Encoder::new(config).map_err(failed)?;
     let mut out = Loop::default();
-    // Of the key frame, and of all the others.
     let (mut bytes, mut fuel) = ([0, 0], [0, 0]);
     let mut before = None;
     for (index, shot) in film.iter().enumerate() {
@@ -339,7 +319,6 @@ fn write(
             continue;
         }
         let whole = |[key, others]: [f64; 2]| key + others / index as f64 * (film.len() - 1) as f64;
-        // A cast from a float stops at the largest number, where a product would start again.
         let likely = (whole(bytes.map(|bytes| bytes as f64)) * plays as f64) as usize;
         let dear = whole(fuel.map(|fuel| fuel as f64)) as u64;
         let spent = fuel[0] + fuel[1];
@@ -366,7 +345,6 @@ fn write(
     })
 }
 
-/// The units of a stream, which start codes keep apart.
 fn units(stream: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut starts: Vec<usize> = stream
         .windows(3)
