@@ -1,4 +1,3 @@
-//! A GIF as one still, which is how an agent sees what a GIF shows.
 use crate::{
     RasterError, STILL_FRAMES,
     decode::{CLEAR, Film, Header, cut, see_through, without_idle_alpha},
@@ -7,7 +6,6 @@ use crate::{
 };
 use image::{DynamicImage, RgbImage, RgbaImage, imageops};
 
-/// A grid is at most this wide, and as high.
 const SHEET_EDGE: u32 = 2000;
 const GAP: u32 = 8;
 
@@ -15,13 +13,10 @@ pub(crate) struct Sheet {
     pub(crate) picture: DynamicImage,
     pub(crate) shown: u64,
     pub(crate) columns: u32,
-    /// A frame, after the crop, and its place in the grid.
     pub(crate) frame: Size,
     pub(crate) tile: Size,
 }
 
-/// Up to nine frames, evenly picked from the first to the last, left to right and then down. It
-/// stays see-through where they are, unless something goes `behind`.
 pub(crate) fn sheet(
     source: &str,
     header: &Header,

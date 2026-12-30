@@ -1,5 +1,5 @@
-//! Shrinks, crops and converts pictures and makes GIFs, through broker-owned files. Host
-//! isolation is mandatory: the pictures come from anyone.
+// Shrinks, crops and converts pictures and makes GIFs, through broker-owned files. Host isolation
+// is mandatory: the pictures come from anyone.
 mod assets;
 mod decode;
 mod encode;
@@ -27,34 +27,32 @@ use serde::{Deserialize, Serialize};
 use std::{io::Write, num::NonZeroU32};
 use video::{Shot, Video, even};
 
-/// The gateway's limit for documents, which pictures share.
+// The gateway's limit for documents, which pictures share.
 const MAX_INPUT_BYTES: u64 = 100 * 1024 * 1024;
-/// A phone's 48-megapixel photo. More would not fit in the memory a call gets.
+// A phone's 48-megapixel photo. More would not fit in the memory a call gets.
 const MAX_PIXELS: u64 = 48 * 1024 * 1024;
-/// A phone's 200-megapixel photo, 16384x12288. At half its size it is as large as the others.
+// A phone's 200-megapixel photo, 16384x12288. At half its size it is as large as the others.
 const MAX_JPEG_PIXELS: u64 = 4 * MAX_PIXELS;
-/// Every frame of every file of one GIF, together.
 const MAX_GIF_PIXELS: u64 = 100_000_000;
-/// Each frame costs fuel however small it is, because it has colours of its own to learn.
+// Each frame costs fuel however small it is, because it has colours of its own to learn.
 const MAX_GIF_FRAMES: u64 = 1_000;
-/// What a GIF or a video may use of the 100 billion fuel of a call.
+// What a GIF or a video may use of the 100 billion fuel of a call.
 const GIF_FUEL: u64 = 90_000_000_000;
-/// Reading a pixel, measured on the component and rounded up. A photo is packed tighter.
+// Reading a pixel, measured on the component and rounded up. A photo is packed tighter.
 const FILM_READ_FUEL: u64 = 150;
 const PHOTO_READ_FUEL: u64 = 400;
-/// The same for a frame of a video, with a change of its colours.
+// The same for a frame of a video, with a change of its colours.
 const SHOT_FUEL: u64 = 300;
-/// The broker attaches nothing larger.
+// Matches the broker's default attachment limit.
 const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
-/// The broker passes at most five files to one call.
+// The broker passes at most five files to one call.
 const MAX_FILES: usize = 5;
-/// Of a GIF, and of a video: more than a phone's decoder takes would not play.
+// Of a GIF, and of a video: more than a phone's decoder takes would not play.
 const LARGEST_GIF: Size = Size::new(2000, 2000);
-/// The most frames of a GIF that a still of it shows.
 const STILL_FRAMES: u64 = 9;
-/// A cell of a grid with a shorter side shows nothing worth a frame.
+// A cell of a grid with a shorter side shows nothing worth a frame.
 const SMALLEST_CELL: u32 = 16;
-/// The answer says it too: a repeated command is answered with the earlier line, without its stderr.
+// The answer says it too: a repeated command is answered with the earlier line, without its stderr.
 const WITHOUT_LINKS: &str = "without what the SVG links to outside itself";
 const NO_QUALITY: &str = "--quality did nothing: it is for --format jpeg";
 const DEFAULT_QUALITY: u8 = 88;
@@ -181,7 +179,6 @@ pub struct GifInput {
 }
 
 impl GifInput {
-    /// The options that were given, as a command line has them after its files.
     fn options(&self) -> String {
         // Every field by name, so that a new option can't be forgotten here.
         let Self {
@@ -203,7 +200,7 @@ impl GifInput {
     }
 }
 
-/// Provider entry point. Native decoding is for trusted test pictures only.
+// Provider entry point. Native decoding is for trusted test pictures only.
 pub struct RasterProvider;
 
 impl Provider for RasterProvider {
@@ -235,7 +232,6 @@ impl Provider for RasterProvider {
     }
 }
 
-/// Reads a picture and attaches nothing.
 pub struct Identify;
 
 impl Capability for Identify {
@@ -258,7 +254,6 @@ impl Capability for Identify {
     }
 }
 
-/// One new picture, never a send.
 pub struct Convert;
 
 impl Capability for Convert {
@@ -278,7 +273,6 @@ impl Capability for Convert {
     }
 }
 
-/// One new GIF, never a send.
 pub struct Gif;
 
 impl Capability for Gif {
@@ -302,14 +296,13 @@ fn answer(out: &mut impl Write, line: &str) -> Result<(), RasterError> {
     writeln!(out, "{line}").map_err(RasterError::OutputClosed)
 }
 
-/// Says on stderr what a picture had to do without.
 fn tell(skipped: &[String]) {
     for line in skipped {
         write_stderr(&format!("{line}\n"));
     }
 }
 
-/// The SDK writes there only for a command that fails, and `std` has no stderr in a component.
+// The SDK writes there only for a command that fails, and `std` has no stderr in a component.
 #[cfg(target_arch = "wasm32")]
 fn write_stderr(text: &str) {
     dekopon_provider_sdk::export_bindings::dekopon::stdio::streams::write_stderr(text);
@@ -320,13 +313,11 @@ fn write_stderr(text: &str) {
     eprint!("{text}");
 }
 
-/// A new file, and the line that says what was done to make it.
 #[derive(Debug)]
 struct Made {
     bytes: Vec<u8>,
     content_type: &'static str,
     line: String,
-    /// A line for each SVG that links to something outside it.
     skipped: Vec<String>,
 }
 
@@ -346,7 +337,6 @@ fn drawing(header: &Header) -> Option<&svg::Drawing> {
     }
 }
 
-/// One note per omission in the answer, and the details of outside links for stderr.
 fn svg_notes<'a>(
     line: &mut String,
     files: impl IntoIterator<Item = (&'a String, &'a Header)>,
@@ -373,7 +363,6 @@ fn svg_notes<'a>(
     skipped
 }
 
-/// The answer, and what an SVG had to do without.
 fn identify(source: &str, bytes: Vec<u8>) -> Result<(String, Vec<String>), RasterError> {
     let header = Header::read(source, &bytes, None)?;
     let format = match header.stored {
@@ -467,7 +456,6 @@ fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
     if asked != read {
         picture = resized(picture, asked)?;
     }
-    // A cut says already that it is at half its size.
     let before = if halved && input.crop.is_none() {
         header.size
     } else {
@@ -513,7 +501,6 @@ fn convert(input: &ConvertInput, bytes: Vec<u8>) -> Result<Made, RasterError> {
     })
 }
 
-/// A GIF as a silent video, its loop repeated because a chat plays a video once.
 fn film(input: &ConvertInput, header: &Header, bytes: Vec<u8>) -> Result<Made, RasterError> {
     let source = input.source.as_str();
     let why = match (header.motion, &header.stored) {
@@ -602,7 +589,6 @@ fn film(input: &ConvertInput, header: &Header, bytes: Vec<u8>) -> Result<Made, R
     })
 }
 
-/// A frame no larger than `bounds`, with one colour behind it, and whether any of that shows.
 fn opaque_within(
     picture: DynamicImage,
     bounds: Size,
@@ -628,7 +614,6 @@ fn too_long(source: &str, header: &Header) -> RasterError {
     }
 }
 
-/// An agent that wanted a smaller moving GIF learns here that this one doesn't move.
 fn still_of(input: &ConvertInput, sheet: &sheet::Sheet, header: &Header) -> String {
     let (frames, played) = (header.frames(), header.played());
     let of = if played < frames {
@@ -758,7 +743,6 @@ fn gif(
     })
 }
 
-/// Says how large the cells of each picture were, once for pictures of one size.
 fn cut_into(grid: Grid, headers: &[Header]) -> String {
     let mut sizes: Vec<Size> = Vec::new();
     for header in headers {
@@ -773,7 +757,7 @@ fn cut_into(grid: Grid, headers: &[Header]) -> String {
     sizes.iter().map(cells).collect()
 }
 
-/// Looks at every file before the first is decoded, so that too much is refused at once.
+// Looks at every file before the first is decoded, so that too much is refused at once.
 fn headers(
     input: &GifInput,
     read: impl Fn(&str) -> Result<Vec<u8>, RasterError>,
@@ -837,8 +821,6 @@ fn headers(
     Ok(headers)
 }
 
-/// The box that makes the largest file small enough to join the others: all the room they leave,
-/// or its even share when they leave much less. Always smaller than the file is.
 fn room_for(largest: &Header, together: u64, files: usize) -> Size {
     if largest.frames() == 1 {
         return LARGEST_GIF;

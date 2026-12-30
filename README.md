@@ -1,58 +1,104 @@
-# dekopon-provider-raster
+# Pictures for Dekopon
 
-A Dekopon provider. The `raster` command shrinks, crops and converts the pictures in a chat, makes GIFs of them, draws an SVG as a PNG, and turns a GIF into an MP4 for a chat that takes no GIF. Each command attaches a new picture and leaves the original alone. Nothing is sent: that takes a separately authorized `asset send`.
+A [Dekopon](https://github.com/dekopon-agents/dekopon) agent can use `raster` to shrink, crop and
+convert pictures in a chat, join them into a GIF, draw an SVG, and turn a GIF into an MP4 for a chat
+that doesn't take GIFs. Each new picture is a file beside the original. Sending it needs the
+[asset](https://github.com/dekopon-agents/dekopon-provider-asset) plugin and its `asset.send` grant.
 
-```sh
-raster identify chat-asset:3
-raster convert chat-asset:3 --resize 1600x1600
-raster convert chat-asset:3 --crop 1500x900+8300+100
-raster convert chat-asset:3 --format jpeg --max-bytes 1MB
-raster convert chat-asset:3 --format png --width 1600        # an SVG
-raster gif chat-asset:3 chat-asset:4 chat-asset:5 --delay 900 --max-bytes 5MB
-raster gif chat-asset:3 --grid 3x3 --delay 120
-raster convert chat-asset:3 --format mp4
-```
+## Install
 
-The answer is one line that says what was made, and what was given up to make it fit:
+These steps let Dekopon's [starter](https://github.com/dekopon-agents/dekopon#try-it) save pictures locally.
+Use a test photo. Both daemons run as you, so anything running as you can change the policy.
+For real writes, run them under separate accounts.
 
-```text
-1465x916, 3 frames, 2.7 s, 4.75 MB, shrunk from 3200x2000 to fit 5.0 MB
-```
+Work in the directory `render.py` made, before starting the daemons.
 
-## What it does
+1. Download the plugin and check it.
 
-- Reads JPEG, PNG, WebP, GIF and SVG, up to 100 MiB and 48 Mi pixels (32 Mi with 16 bits a colour, or 24 Mi if some of it can be see-through), and a JPEG of up to 192 Mi. Writes JPEG, PNG, GIF and MP4, up to 8 MiB. Of an animated PNG or WebP it reads the first picture, and says so.
-- `convert` crops first, then resizes to fit within the box. It keeps the shape and never enlarges. A photo comes out upright, and its other metadata, such as where it was taken, is dropped.
-- A JPEG of over 48 Mi pixels, such as a phone's photo of 108 or 200 megapixels, is read at half its size, because all of it would not fit in memory. `--crop` still counts the pixels of the original, and the answer says what the copy was shrunk or cut from. A progressive or CMYK JPEG that large is refused, and `gif` takes the smaller copy.
-- `convert` of an SVG draws it, at its own size or as wide as `--width` says, up to 48 Mi pixels. Every label comes out in one built-in font, Liberation Sans, which is as wide as Arial: no bold, no italics, and no letters it lacks, such as emoji or Chinese. Pictures inside the SVG as `data:` links are drawn. Links to files or the network are never opened: the answer says so, and stderr gives their number and the line of the first, never a link itself, which can hold a token. A mistake in the SVG is refused with its line and column. `identify` and `gif` take an SVG too, at its own size.
-- `gif` puts one to five files on one canvas, in order, white where a picture doesn't fill it, at most 2000 pixels on the longer side. A GIF adds its own frames at its own speed, so a second command can add more pictures to the first GIF. Its files may have 1000 frames and 100 million pixels together, counting every frame. Hundreds of frames can come out smaller than asked, so that the call doesn't run out of fuel, and the answer says so.
-- `gif --grid 3x3` cuts each picture into nine equal cells, left to right and then down, and each is a frame. Any grid of 2 to 25 cells works, if a cell has at least 16 pixels on each side. It trims 1% off each side of a cell, because image models often draw thin lines between them. A GIF is not cut.
-- `convert` of a GIF gives a still: up to nine of its frames in a grid, left to right. It is a JPEG, or a PNG where the frames are see-through.
-- `convert --format mp4` of a GIF gives a silent video, with every frame at its own speed: H.264 in the Constrained Baseline profile, without B-frames, and with the index before the data, which is what WhatsApp's documentation asks for. A chat plays a video once, so the loop is repeated until it lasts at least six seconds. Sides are even, so an odd one loses its last row or column, and the longer one is at most 2000 pixels. White goes behind see-through parts, unless `--background` says otherwise. The GIF may have 1000 frames and 100 million pixels, counting every frame; one that is too much work comes out smaller, and the answer says so.
-- A result over 8 MiB, or over `--max-bytes`, gives up quality first (a JPEG's down to 70), and then size, until it fits.
-- Every refusal says what to type next, where something can be typed.
+   ```sh
+   cd providers
+   base=https://github.com/dekopon-agents/dekopon-provider-raster/releases/latest/download
+   curl -fsSLO "$base/raster-provider.wasm"
+   curl -fsSLO "$base/raster-provider.wasm.sha256"
+   chmod go-w raster-provider.wasm
+   shasum -a 256 -c raster-provider.wasm.sha256
+   cd ..
+   ```
 
-## Authorization and limits
+2. In `broker.yaml`, add this under `providers:`
 
-| Capability | Effect | Needs |
-| --- | --- | --- |
-| `raster.identify` | read-only | nothing beyond the picture it is passed |
-| `raster.convert` | local-write | the asset `attach` grant |
-| `raster.gif` | local-write | the asset `attach` grant |
+   ```yaml
+     - providers/raster-provider.wasm
+   ```
 
-The risk of all three is low. A repeated `convert`, or a repeated `gif` of one file, can be answered with the picture the first one made.
+   For a permanent install, [pin by digest](https://dekopon-agents.github.io/providers/ship/#install)
+   `ghcr.io/dekopon-agents/provider-raster` alongside your other providers. Replace the `providers:` list with
+   `providerSet: {lockPath: providers.lock.yaml, storePath: store}`.
 
-The largest pictures need 100 billion fuel, 512 MiB of memory and a 120-second timeout, which are above the broker's defaults. The host's isolation is mandatory: the pictures come from anyone.
+   Add this under `capabilities:`
 
-## Building and testing
+   ```yaml
+     raster:
+       constraints: {timeoutMs: 120000}
+       capabilities:
+         raster.identify: {}
+         raster.convert: {constraints: {asset: {attach: true}}}
+         raster.gif: {constraints: {asset: {attach: true}}}
+   ```
 
-With [provider-workflows](https://github.com/dekopon-agents/provider-workflows) cloned next to this repository:
+   and these limits for large pictures at the top level. Give `rootPath` its own directory.
+   **The broker empties it every time it starts.**
 
-```sh
-../provider-workflows/build.sh                     # writes raster-provider.wasm
-DEKOPON_PROVIDER_COMPONENT=$PWD/raster-provider.wasm cargo test --locked
-```
+   ```yaml
+   assets: {rootPath: broker-assets, maxInFlightBytes: 8388608}
+   hostLimits:
+     maxTimeoutMs: 120000
+     maxMemoryBytes: 536870912
+     maxTotalMemoryBytes: 536870912
+     fuelByCapability:
+       raster.identify: 100000000000
+       raster.convert: 100000000000
+       raster.gif: 100000000000
+   ```
 
-`tests/component.rs` runs whole command lines on the built component under those three limits. The tests draw their own pictures.
+3. Add this to `policies.cedar`. It lets `alice` use the command through the agent `starter`.
 
-Licensed under either of Apache-2.0 or MIT, at your option. The font in `fonts/` is Liberation Sans 2.1.5, unchanged, under the [SIL Open Font License 1.1](fonts/LiberationSans-LICENSE).
+   ```cedar
+   @id("starter-raster")
+   permit(principal == Dekopon::Principal::"alice",
+          action in [Dekopon::Action::"raster.identify",
+                     Dekopon::Action::"raster.convert",
+                     Dekopon::Action::"raster.gif"],
+          resource == Dekopon::Provider::"raster")
+   when { context has via && context.via == "dekopon-gatewayd"
+        && context has agent && context.agent == "starter" };
+   ```
+
+4. In `catalog.yaml`, update the read-only `description` and the `instructions` limiting the agent
+   to `probe upper`. It can also make local copies with `raster`, starting with `raster --help`.
+
+5. Check the broker configuration.
+
+   ```sh
+   dekopon-brokerd check broker.yaml
+   ```
+
+   Start the broker and gateway as the starter shows. Put `photo.jpg` in the current directory and ask.
+
+   ```sh
+   dekopon-gatewayd fauxlack post --from alice --in dalice --file photo.jpg 'Make a copy of this at most 800 pixels wide, and tell me its size.'
+   ```
+
+## What it leaves open
+
+Pictures can come from strangers. The broker's sandbox and limits contain the damage if a picture
+exploits a decoder.
+
+## Licence
+
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), as you choose. The font in `fonts/` is Liberation Sans
+2.1.5, unchanged, under the [SIL Open Font License 1.1](fonts/LiberationSans-LICENSE).
+
+Report a security hole
+[privately, in the main repository](https://github.com/dekopon-agents/dekopon/security/advisories/new),
+not in a public issue.

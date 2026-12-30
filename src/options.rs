@@ -1,4 +1,3 @@
-//! What a command line can say, and how the answers print it back.
 use crate::MAX_OUTPUT_BYTES;
 use image::Rgb;
 use schemars::JsonSchema;
@@ -28,17 +27,14 @@ impl Size {
         self.width.max(self.height)
     }
 
-    /// The smallest canvas that holds both.
     pub(crate) fn and(self, other: Self) -> Self {
         Self::new(self.width.max(other.width), self.height.max(other.height))
     }
 
-    /// The largest box within both.
     pub(crate) fn within_each(self, other: Self) -> Self {
         Self::new(self.width.min(other.width), self.height.min(other.height))
     }
 
-    /// Fits within `bounds`, keeps the shape and never grows.
     pub(crate) fn within(self, bounds: Self) -> Self {
         if self.width <= bounds.width && self.height <= bounds.height {
             return self;
@@ -52,7 +48,6 @@ impl Size {
         }
     }
 
-    /// Both sides times `to / from`, to the nearest pixel and never under one.
     pub(crate) fn scaled(self, to: u32, from: u32) -> Self {
         let (to, from) = (u64::from(to), u64::from(from.max(1)));
         let side = |side: u32| {
@@ -83,7 +78,7 @@ fn sides(text: &str) -> Option<Size> {
     (size.pixels() > 0).then_some(size)
 }
 
-/// Digits alone: `parse` would also take a sign.
+// Digits alone: `parse` would also take a sign.
 fn number(text: &str) -> Option<u32> {
     if text.starts_with('+') {
         return None;
@@ -104,7 +99,6 @@ pub struct Crop {
 }
 
 impl Crop {
-    /// The same part of a picture of this size once its sides are halved. A pixel it touches is in.
     pub(crate) fn halved(self, whole: Size) -> Self {
         let halved = |start: u32, length: u32, side: u32| {
             let end = start.saturating_add(length).min(side).div_ceil(2);
@@ -161,13 +155,12 @@ impl Grid {
         u64::from(self.columns.get()) * u64::from(self.rows.get())
     }
 
-    /// One cell of a picture of this size. What the division leaves over is in none.
     pub(crate) fn cell(self, whole: Size) -> Size {
         Size::new(whole.width / self.columns, whole.height / self.rows)
     }
 
-    /// What is left of a cell after 1% is trimmed off each side: an image model often draws a thin
-    /// line between the cells, though it is asked for none.
+    // What is left of a cell after 1% is trimmed off each side: an image model often draws a thin
+    // line between the cells, though it is asked for none.
     pub(crate) fn trimmed(self, whole: Size) -> Size {
         let (cell, trim) = (self.cell(whole), self.trim(whole));
         Size::new(cell.width - 2 * trim.width, cell.height - 2 * trim.height)
@@ -177,7 +170,6 @@ impl Grid {
         self.cell(whole).scaled(1, 100)
     }
 
-    /// The trimmed cells, left to right and then down.
     pub(crate) fn parts(self, whole: Size) -> impl Iterator<Item = Crop> {
         let (part, trim) = (self.trimmed(whole), self.trim(whole));
         let (columns, rows) = (self.columns.get(), self.rows.get());
@@ -274,14 +266,13 @@ pub(crate) fn target(text: &str) -> Result<Target, String> {
     }
 }
 
-/// The width an SVG is drawn at.
 pub(crate) fn width(text: &str) -> Result<NonZeroU32, String> {
     number(text)
         .and_then(NonZeroU32::new)
         .ok_or_else(|| "write a width in pixels, like 1600".to_owned())
 }
 
-/// `5MB` is 5,000,000 bytes, as people mean it, and `5MiB` is 5,242,880.
+// `5MB` is 5,000,000 bytes, as people mean it, and `5MiB` is 5,242,880.
 pub(crate) fn byte_count(text: &str) -> Result<u32, String> {
     let digits = text.trim_end_matches(|letter: char| letter.is_ascii_alphabetic());
     let unit = match text[digits.len()..].to_ascii_lowercase().as_str() {
@@ -299,7 +290,7 @@ pub(crate) fn byte_count(text: &str) -> Result<u32, String> {
     }
 }
 
-/// `chat-asset:N`, spelled one way so that the same picture is always the same text.
+// `chat-asset:N`, spelled one way so that the same picture is always the same text.
 pub(crate) fn reference(text: &str) -> Result<String, String> {
     text.strip_prefix("chat-asset:")
         .and_then(number)
@@ -308,14 +299,12 @@ pub(crate) fn reference(text: &str) -> Result<String, String> {
         .ok_or_else(|| "name a picture of this chat, like chat-asset:3".to_owned())
 }
 
-/// The limit a file has to keep: the one asked for, or the most raster writes.
 pub(crate) fn limit(asked: Option<u32>) -> usize {
     asked.map_or(MAX_OUTPUT_BYTES, |bytes| {
         usize::try_from(bytes).map_or(MAX_OUTPUT_BYTES, |bytes| bytes.min(MAX_OUTPUT_BYTES))
     })
 }
 
-/// A file's length as people say it: 4.75 MB, 48.0 kB, 812 bytes.
 pub(crate) fn weight(bytes: usize) -> String {
     match bytes {
         0..1_000 => format!("{bytes} bytes"),
@@ -324,7 +313,6 @@ pub(crate) fn weight(bytes: usize) -> String {
     }
 }
 
-/// The same for a limit, which is a rounder number.
 pub(crate) fn round_weight(bytes: usize) -> String {
     if bytes < 1_000_000 {
         return weight(bytes);
@@ -332,7 +320,6 @@ pub(crate) fn round_weight(bytes: usize) -> String {
     format!("{:.1} MB", bytes as f64 / 1e6)
 }
 
-/// 184 million, or 0.9 million when there are fewer than ten.
 pub(crate) fn millions(pixels: u64) -> String {
     let millions = pixels as f64 / 1e6;
     if millions < 10.0 {
