@@ -2,9 +2,34 @@
 
 ## [Unreleased]
 
-- `raster convert` makes a smaller copy, or cuts a part, of a JPEG of up to 200 megapixels, which it reads at half its size. `raster identify` reads one too.
-- `raster convert` draws an SVG, such as a chart, as a PNG. `--width` sets its size, its labels use one built-in font, and what it links to outside itself is left out, and stderr says how many links that is.
+## [0.9.0] - 2026-12-31
+
+- Show how to check raster after installing by digest (#12)
+- Show how to queue a PNG preview and offer the editable SVG in raster help (#13)
+
+## [0.8.0] - 2026-12-30
+
+- Guide operators from installing raster to a first resized photo (#11)
+
+## [0.7.0] - 2026-12-29
+
+- Report unused GIF delays and omitted SVG content in the saved answer (#10)
+
+## [0.6.0] - 2026-12-26
+
 - `raster gif` with more than five files prints two commands that keep the options it was given, such as `--delay` and `--grid`, and says how to keep the pictures as large as each other when the first GIF is shrunk.
+
+## [0.5.0] - 2026-12-26
+
+- `raster convert` makes a smaller copy, or cuts a part, of a JPEG of up to 200 megapixels, which it reads at half its size. `raster identify` reads one too.
+
+## [0.4.0] - 2026-12-25
+
+- `raster convert` draws an SVG, such as a chart, as a PNG. `--width` sets its size, its labels use one built-in font, and what it links to outside itself is left out, and stderr says how many links that is.
+
+## [0.3.0] - 2026-12-25
+
+- Release from main, without a pull request (#6)
 
 ## [0.2.0] - 2026-12-25
 
