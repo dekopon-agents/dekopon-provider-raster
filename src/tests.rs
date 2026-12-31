@@ -93,16 +93,24 @@ fn the_first_page_says_what_raster_is_for_and_stays_short() {
     assert!(help.len() < 1_500, "{} bytes", help.len());
     let page = help.split_whitespace().collect::<Vec<_>>().join(" ");
     for fact in [
-        "every word and colour stays, and you set the order and timing. Draws only your SVG.",
+        "You set GIF order and timing.",
+        "Raster attaches up to 8 MiB and sends nothing.",
         "up to 100 MiB, 50 megapixels (JPEG: 200).",
         "No HEIC: heic converts the photo. No video: ask for screenshots.",
-        "Draw a chart you wrote as an SVG: fs cat chart.svg | asset attach --type image/svg+xml raster convert chat-asset:3 --format png",
+        concat!(
+            "Draw your own SVG chart: fs cat chart.svg | asset attach --type image/svg+xml ",
+            "raster convert chat-asset:3 --format png ",
+            "Check the result for omissions (\"without\") before sharing. Colours can change silently. ",
+            "Queue the PNG for viewing with its returned number (here 8): asset send chat-asset:8 ",
+            "Offer the SVG (chat-asset:3) for editing if wanted.",
+        ),
         "Don't open a GIF, a model can't: raster convert chat-asset:N gives a still of its frames.",
         "raster gif chat-asset:3 --grid 3x3 --delay 120",
         "Make a video of a GIF, if the chat takes none: raster convert chat-asset:3 --format mp4",
     ] {
         assert!(page.contains(fact), "{fact}: {help}");
     }
+    assert!(!page.contains("every word and colour stays"), "{help}");
 }
 
 #[test]
