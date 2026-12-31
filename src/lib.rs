@@ -61,26 +61,30 @@ const DEFAULT_DELAY_MS: u32 = 700;
 const EXAMPLES: &str = "\
 Make a copy small enough to look at:
   raster convert chat-asset:3 --resize 1600x1600
-Cut out a part too small to read:
+Crop:
   raster convert chat-asset:3 --crop 1500x900+8300+100
-Make one small enough to send:
+Fit 1 MB:
   raster convert chat-asset:3 --format jpeg --max-bytes 1MB
-Draw a chart you wrote as an SVG:
-  fs cat chart.svg | asset attach --type image/svg+xml
-  raster convert chat-asset:3 --format png
-Make a looping GIF:
+Loop pictures:
   raster gif chat-asset:3 chat-asset:4 --delay 900
-Make one of nine frames in one picture:
+Loop a grid:
   raster gif chat-asset:3 --grid 3x3 --delay 120
 Make a video of a GIF, if the chat takes none:
-  raster convert chat-asset:3 --format mp4";
+  raster convert chat-asset:3 --format mp4
+Draw your own SVG chart:
+  fs cat chart.svg | asset attach --type image/svg+xml
+  raster convert chat-asset:3 --format png
+Check the result for omissions (\"without\") before sharing. Colours can change silently.
+Queue the PNG for viewing with its returned number (here 8):
+  asset send chat-asset:8
+Offer the SVG (chat-asset:3) for editing if wanted.";
 
 #[derive(Parser)]
 #[command(
     name = "raster",
     version,
     before_help = EXAMPLES,
-    about = "Shrink, crop and convert pictures, and join them into GIFs, exactly: every word and colour stays, and you set the order and timing. Draws only your SVG. Reads JPEG, PNG, WebP, GIF and SVG, up to 100 MiB, 50 megapixels (JPEG: 200). No HEIC: heic converts the photo. No video: ask for screenshots. Attaches the result, at most 8 MiB; asset send sends it. Free and quick. Don't open a GIF, a model can't: raster convert chat-asset:N gives a still of its frames.",
+    about = "You set GIF order and timing. JPEG, PNG, WebP, GIF and SVG up to 100 MiB, 50 megapixels (JPEG: 200). No HEIC: heic converts the photo. No video: ask for screenshots. Raster attaches up to 8 MiB and sends nothing. Free and quick. Don't open a GIF, a model can't: raster convert chat-asset:N gives a still of its frames.",
     arg_required_else_help = true
 )]
 pub struct RasterArgs {
