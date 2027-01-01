@@ -8,6 +8,7 @@ use resvg::{
     },
 };
 use std::{
+    borrow::Cow,
     num::NonZeroU32,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -222,7 +223,7 @@ fn uses_variable_paint(node: Node) -> bool {
 }
 
 fn style_uses_variable_paint(style: &str) -> bool {
-    style
+    without_css_comments(style)
         .split(['{', '}', ';'])
         .filter_map(|declaration| declaration.split_once(':'))
         .any(|(name, value)| variable_paint(name.trim(), value))
@@ -230,10 +231,24 @@ fn style_uses_variable_paint(style: &str) -> bool {
 
 fn variable_paint(name: &str, value: &str) -> bool {
     (name.eq_ignore_ascii_case("fill") || name.eq_ignore_ascii_case("stroke"))
-        && value
+        && without_css_comments(value)
             .as_bytes()
             .windows(4)
             .any(|part| part.eq_ignore_ascii_case(b"var("))
+}
+
+fn without_css_comments(mut css: &str) -> Cow<'_, str> {
+    if !css.contains("/*") {
+        return Cow::Borrowed(css);
+    }
+    let mut clean = String::with_capacity(css.len());
+    while let Some((before, comment)) = css.split_once("/*") {
+        clean.push_str(before);
+        clean.push(' ');
+        css = comment.split_once("*/").map_or("", |(_, after)| after);
+    }
+    clean.push_str(css);
+    Cow::Owned(clean)
 }
 
 fn links_of(node: &Node, attribute: &Attribute) -> usize {

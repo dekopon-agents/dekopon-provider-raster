@@ -1685,6 +1685,39 @@ fn variable_paint_warns_once_per_picture_or_gif() {
 }
 
 #[test]
+fn css_comments_do_not_hide_variable_paint() {
+    let rule = svg(
+        "<style>.bar { /* primary series */ fill: var(--series, red) }</style><rect class='bar' width='50' height='50'/>",
+    );
+    let inline =
+        svg("<path d='M0 0L50 50' style='fill:none; /* arrows */ stroke:var(--edge, red)'/>");
+    let clean = svg("<rect width='50' height='50' fill='red'/>");
+    for chart in [&rule, &inline] {
+        let (_, made) = drawn("convert chat-asset:1", chart);
+        assert_eq!(made.line.matches(COLOUR_NOTE).count(), 1, "{}", made.line);
+        for pair in [[chart, &clean], [&clean, chart]] {
+            let made = raster("gif chat-asset:1 chat-asset:2", &pair.map(String::as_bytes))
+                .expect("a GIF");
+            assert_eq!(made.line.matches(COLOUR_NOTE).count(), 1, "{}", made.line);
+        }
+    }
+}
+
+#[test]
+fn css_comments_alone_do_not_trigger_a_colour_note() {
+    for inside in [
+        "<rect width='50' height='50' style='fill: red /* was var(--series) */'/>",
+        "<style>.bar { /* ; fill: var(--c); */ fill: red }</style><rect class='bar' width='50' height='50'/>",
+        "<rect width='50' height='50' stroke='red /* was var(--edge) */'/>",
+    ] {
+        for command in ["convert chat-asset:1", "gif chat-asset:1"] {
+            let (_, made) = drawn(command, &svg(inside));
+            assert!(!made.line.contains("colours"), "{}", made.line);
+        }
+    }
+}
+
+#[test]
 fn literal_paint_and_a_label_about_var_need_no_colour_note() {
     let chart = svg(
         "<rect width='50' height='50' fill='red' style='opacity:var(--alpha)'/><text y='80'>var()</text>",
