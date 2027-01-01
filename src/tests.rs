@@ -1652,6 +1652,82 @@ fn missing_letters_are_reported_without_printing_the_label() {
     }
 }
 
+const VARIABLE_RECT: &str =
+    "<style>:root { --c: red }</style><rect width='50' height='50' fill='var(--c)'/>";
+const COLOUR_NOTE: &str = ", SVG colours may be lost with var(), so write each colour out";
+
+#[test]
+fn variable_paint_warns_once_per_picture_or_gif() {
+    let rect = svg(VARIABLE_RECT);
+    let (picture, png) = drawn("convert chat-asset:1 --format png", &rect);
+    assert_eq!(picture.get_pixel(25, 25).0, [0; 3]);
+    let stroke = svg("<path d='M0 0L50 50' style='fill:none; stroke: var(--edge, red)'/>");
+    let rule =
+        svg("<style>.bar { fill:var(--bar) }</style><rect class='bar' width='50' height='50'/>");
+    let gif = raster(
+        "gif chat-asset:1 chat-asset:2",
+        &[stroke.as_bytes(), rule.as_bytes()],
+    )
+    .expect("a GIF");
+    for made in [
+        png,
+        drawn("gif chat-asset:1", &rect).1,
+        drawn("convert chat-asset:1", &stroke).1,
+        drawn("convert chat-asset:1", &rule).1,
+        gif,
+    ] {
+        assert_eq!(made.line.matches(COLOUR_NOTE).count(), 1, "{}", made.line);
+        for name in ["--c", "--edge", "--bar"] {
+            assert!(!made.line.contains(name), "{}", made.line);
+        }
+        assert!(made.skipped.is_empty());
+    }
+}
+
+#[test]
+fn css_comments_do_not_hide_variable_paint() {
+    let rule = svg(
+        "<style>.bar { /* primary series */ fill: var(--series, red) }</style><rect class='bar' width='50' height='50'/>",
+    );
+    let inline =
+        svg("<path d='M0 0L50 50' style='fill:none; /* arrows */ stroke:var(--edge, red)'/>");
+    let clean = svg("<rect width='50' height='50' fill='red'/>");
+    for chart in [&rule, &inline] {
+        let (_, made) = drawn("convert chat-asset:1", chart);
+        assert_eq!(made.line.matches(COLOUR_NOTE).count(), 1, "{}", made.line);
+        for pair in [[chart, &clean], [&clean, chart]] {
+            let made = raster("gif chat-asset:1 chat-asset:2", &pair.map(String::as_bytes))
+                .expect("a GIF");
+            assert_eq!(made.line.matches(COLOUR_NOTE).count(), 1, "{}", made.line);
+        }
+    }
+}
+
+#[test]
+fn css_comments_alone_do_not_trigger_a_colour_note() {
+    for inside in [
+        "<rect width='50' height='50' style='fill: red /* was var(--series) */'/>",
+        "<style>.bar { /* ; fill: var(--c); */ fill: red }</style><rect class='bar' width='50' height='50'/>",
+        "<rect width='50' height='50' stroke='red /* was var(--edge) */'/>",
+    ] {
+        for command in ["convert chat-asset:1", "gif chat-asset:1"] {
+            let (_, made) = drawn(command, &svg(inside));
+            assert!(!made.line.contains("colours"), "{}", made.line);
+        }
+    }
+}
+
+#[test]
+fn literal_paint_and_a_label_about_var_need_no_colour_note() {
+    let chart = svg(
+        "<rect width='50' height='50' fill='red' style='opacity:var(--alpha)'/><text y='80'>var()</text>",
+    );
+    for command in ["convert chat-asset:1", "gif chat-asset:1"] {
+        let (_, made) = drawn(command, &chart);
+        assert!(!made.line.contains("colours"), "{}", made.line);
+    }
+}
+
 // If the drawing library learns one of these, the help can lose a sentence.
 #[test]
 fn a_css_variable_is_black_and_a_foreign_object_is_left_out_as_the_help_says() {
@@ -1659,8 +1735,11 @@ fn a_css_variable_is_black_and_a_foreign_object_is_left_out_as_the_help_says() {
     let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
     let says = "Write each colour out, because var() comes out black, and labels as <text>, because <foreignObject> is left out.";
     assert!(page.contains(says), "{page}");
-    let inside = "<style>:root { --c: red }</style><rect width='50' height='50' fill='var(--c)'/><foreignObject x='50' width='150' height='100'><p xmlns='http://www.w3.org/1999/xhtml'>North</p></foreignObject>";
-    let (picture, made) = drawn("convert chat-asset:1 --background white", &svg(inside));
+    let inside = format!(
+        "{VARIABLE_RECT}<foreignObject x='50' width='150' height='100'><p xmlns='http://www.w3.org/1999/xhtml'>North</p></foreignObject>"
+    );
+    let (picture, made) = drawn("convert chat-asset:1 --background white", &svg(&inside));
+    assert!(made.line.contains(COLOUR_NOTE), "{}", made.line);
     let says = ", without its <foreignObject> parts: write labels as <text>";
     assert!(made.line.ends_with(says), "{}", made.line);
     assert_eq!(picture.get_pixel(25, 25).0, [0; 3]);

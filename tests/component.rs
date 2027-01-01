@@ -601,15 +601,16 @@ fn an_svg_that_names_an_outside_picture_is_drawn_without_it_and_stderr_says_only
 #[test]
 fn all_svg_omissions_stay_on_the_saved_line() {
     let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'>
+        <rect width='50' height='50' fill='var(--accent)'/>
         <text y='50'>Private 🍊</text><foreignObject>Hidden</foreignObject>
         <image href='outside.png'/></svg>";
     let files = &[svg.as_bytes()];
-    let says = ", without what the SVG links to outside itself, without some letters the built-in font lacks, such as emoji or Chinese, without its <foreignObject> parts: write labels as <text>\n";
+    let says = ", without what the SVG links to outside itself, without some letters the built-in font lacks, such as emoji or Chinese, SVG colours may be lost with var(), so write each colour out, without its <foreignObject> parts: write labels as <text>\n";
     for command in ["convert chat-asset:1", "gif chat-asset:1"] {
         let first = replay(command, files, Some(Vec::new()));
         assert_eq!(first.text.lines().count(), 1);
         assert!(first.text.ends_with(says), "{}", first.text);
-        for part in ["Private", "🍊", "Hidden", "outside.png"] {
+        for part in ["Private", "🍊", "Hidden", "outside.png", "--accent"] {
             assert!(!first.text.contains(part) && !first.aside.contains(part));
         }
         let earlier = first.derived.expect("a result to reuse");

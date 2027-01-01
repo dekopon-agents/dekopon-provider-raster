@@ -8,6 +8,7 @@ use resvg::{
     },
 };
 use std::{
+    borrow::Cow,
     num::NonZeroU32,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -45,6 +46,7 @@ pub(crate) struct Drawing {
     tree: Tree,
     outside: Option<Outside>,
     pub(crate) missing_letters: bool,
+    pub(crate) variable_paint: bool,
     pub(crate) foreign_object: bool,
 }
 
@@ -102,6 +104,7 @@ impl Drawing {
             tree,
             outside: outside(&document),
             missing_letters: font.missing_letters.load(Ordering::Relaxed),
+            variable_paint: document.descendants().any(uses_variable_paint),
             foreign_object: document
                 .descendants()
                 .any(|node| node.has_tag_name("foreignObject")),
@@ -207,6 +210,45 @@ fn outside(document: &Document) -> Option<Outside> {
 fn in_style(node: &Node) -> bool {
     let parent = node.parent().filter(|_| node.is_text());
     parent.is_some_and(|parent| parent.tag_name().name() == "style")
+}
+
+fn uses_variable_paint(node: Node) -> bool {
+    if in_style(&node) {
+        return node.text().is_some_and(style_uses_variable_paint);
+    }
+    node.attributes().any(|attribute| match attribute.name() {
+        "style" => style_uses_variable_paint(attribute.value()),
+        name => variable_paint(name, attribute.value()),
+    })
+}
+
+fn style_uses_variable_paint(style: &str) -> bool {
+    without_css_comments(style)
+        .split(['{', '}', ';'])
+        .filter_map(|declaration| declaration.split_once(':'))
+        .any(|(name, value)| variable_paint(name.trim(), value))
+}
+
+fn variable_paint(name: &str, value: &str) -> bool {
+    (name.eq_ignore_ascii_case("fill") || name.eq_ignore_ascii_case("stroke"))
+        && without_css_comments(value)
+            .as_bytes()
+            .windows(4)
+            .any(|part| part.eq_ignore_ascii_case(b"var("))
+}
+
+fn without_css_comments(mut css: &str) -> Cow<'_, str> {
+    if !css.contains("/*") {
+        return Cow::Borrowed(css);
+    }
+    let mut clean = String::with_capacity(css.len());
+    while let Some((before, comment)) = css.split_once("/*") {
+        clean.push_str(before);
+        clean.push(' ');
+        css = comment.split_once("*/").map_or("", |(_, after)| after);
+    }
+    clean.push_str(css);
+    Cow::Owned(clean)
 }
 
 fn links_of(node: &Node, attribute: &Attribute) -> usize {

@@ -347,11 +347,13 @@ fn svg_notes<'a>(
 ) -> Vec<String> {
     let mut skipped = Vec::new();
     let mut missing_letters = false;
+    let mut variable_paint = false;
     let mut foreign_object = false;
     for (source, header) in files {
         if let Some(svg) = drawing(header) {
             skipped.extend(svg.skipped(source));
             missing_letters |= svg.missing_letters;
+            variable_paint |= svg.variable_paint;
             foreign_object |= svg.foreign_object;
         }
     }
@@ -360,6 +362,9 @@ fn svg_notes<'a>(
     }
     if missing_letters {
         *line += ", without some letters the built-in font lacks, such as emoji or Chinese";
+    }
+    if variable_paint {
+        *line += ", SVG colours may be lost with var(), so write each colour out";
     }
     if foreign_object {
         *line += ", without its <foreignObject> parts: write labels as <text>";
